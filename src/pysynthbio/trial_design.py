@@ -48,6 +48,7 @@ from typing import (
     Iterator,
     Literal,
     TypeVar,
+    Union,
     overload,
 )
 
@@ -715,6 +716,10 @@ class Treatment(_Record):
 
 _T = TypeVar("_T")
 _R = TypeVar("_R", bound=_Record)
+
+# One endpoint (position, title or Endpoint) or an iterable of them; see
+# ComparisonList._endpoints.
+_EndpointKeys = Union[int, str, "Endpoint", Iterable[Any]]
 
 
 class _Collection(Generic[_T]):
@@ -1441,7 +1446,10 @@ class ComparisonList(_Collection[Comparison]):
         return super().get(key)
 
     def add(
-        self, experimental: Any, comparator: Any, endpoints: Iterable[Any] | None = None
+        self,
+        experimental: Any,
+        comparator: Any,
+        endpoints: _EndpointKeys | None = None,
     ) -> Comparison:
         """Compare two arms on some endpoints (default: every endpoint).
 
@@ -1513,9 +1521,9 @@ class ComparisonList(_Collection[Comparison]):
         key: Any,
         comparator: Any = None,
         *,
-        endpoints: Iterable[Any] | None = None,
-        add_endpoints: Iterable[Any] = (),
-        remove_endpoints: Iterable[Any] = (),
+        endpoints: _EndpointKeys | None = None,
+        add_endpoints: _EndpointKeys = (),
+        remove_endpoints: _EndpointKeys = (),
     ) -> Comparison:
         """Replace, add or remove a comparison's endpoints.
 
@@ -1588,7 +1596,7 @@ class ComparisonList(_Collection[Comparison]):
         return item
 
     def all_pairs(
-        self, comparator: Any, endpoints: Iterable[Any] | None = None
+        self, comparator: Any, endpoints: _EndpointKeys | None = None
     ) -> list[Comparison]:
         """Compare every other arm against one comparator (e.g. a shared control).
 
@@ -1619,7 +1627,7 @@ class ComparisonList(_Collection[Comparison]):
         ]
 
     def _endpoints(
-        self, keys: Iterable[Any] | None, default_all: bool = True
+        self, keys: _EndpointKeys | None, default_all: bool = True
     ) -> builtins.list[Endpoint]:
         """Resolve endpoint keys; ``None`` means all (or none if not default_all)."""
         if keys is None:
