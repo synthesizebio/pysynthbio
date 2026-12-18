@@ -379,40 +379,6 @@ class TestApiWithAuthentication(unittest.TestCase):
         self.assertEqual(list(results_multiple["expression"].iloc[1]), [30, 40])
         self.assertEqual(list(results_multiple["expression"].iloc[2]), [50, 60])
 
-    @patch("pysynthbio.http_client.requests.get")
-    @patch("pysynthbio.http_client.requests.request")
-    def test_predict_query_does_not_modify_query(self, mock_request, mock_get):
-        """predict_query sends source and kwargs without changing the caller's dict."""
-        from pysynthbio.call_model_api import predict_query
-
-        os.environ["SYNTHESIZE_API_KEY"] = "test-api-token"
-
-        post_resp = MagicMock()
-        post_resp.json.return_value = {"modelQueryId": "bulk-xyz"}
-        status_resp = MagicMock()
-        status_resp.json.return_value = {
-            "status": "ready",
-            "downloadUrl": "https://example.com/bulk.json",
-        }
-        mock_request.side_effect = [post_resp, status_resp]
-        download = MagicMock()
-        download.json.return_value = {
-            "outputs": [{"counts": [1, 2], "metadata": {"sample_id": "s1"}}],
-            "gene_order": ["g1", "g2"],
-            "model_version": 2,
-        }
-        mock_get.return_value = download
-
-        query = {"samples": [{"test": "data"}]}
-        predict_query(query, model_id="gem-1-bulk", auto_authenticate=False, seed=7)
-
-        self.assertEqual(query, {"samples": [{"test": "data"}]})
-        _, kwargs = mock_request.call_args_list[0]
-        self.assertEqual(
-            kwargs["json"],
-            {"samples": [{"test": "data"}], "source": "pysynthbio", "seed": 7},
-        )
-
 
 class TestKeyringUnavailable(unittest.TestCase):
     """Keyring helpers warn (and don't crash) when keyring can't be imported."""

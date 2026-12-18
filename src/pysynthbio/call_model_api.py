@@ -189,8 +189,9 @@ def predict_query(
                 "call set_synthesize_token() before making API requests."
             )
 
-    # Build the request body without modifying the caller's dict: add the
-    # source field for reporting, then any extra kwargs (validated server-side).
+    # Build the request body on a copy: add the source field for reporting and
+    # merge any additional kwargs (validated server-side). Changing the caller's
+    # dict would carry these options into their next call with the same query.
     query = {**query, "source": "pysynthbio", **kwargs}
 
     model_query_id = _start_model_query(
