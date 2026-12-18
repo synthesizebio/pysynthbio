@@ -406,7 +406,7 @@ class TestKeyringUnavailable(unittest.TestCase):
             self.assertTrue(clear_synthesize_token(remove_from_keyring=True))
 
     @patch("builtins.print")
-    def test_clear_without_keyring_prints_no_install_hint(self, mock_print):
+    def test_clear_session_only_prints_no_install_hint(self, mock_print):
         from pysynthbio.key_handlers import clear_synthesize_token
 
         os.environ["SYNTHESIZE_API_KEY"] = "test-token"
@@ -415,6 +415,29 @@ class TestKeyringUnavailable(unittest.TestCase):
         printed = " ".join(str(c.args[0]) for c in mock_print.call_args_list)
         self.assertNotIn("install", printed)
         self.assertNotIn("SYNTHESIZE_API_KEY", os.environ)
+
+
+class TestKeyringBackendFailure(unittest.TestCase):
+    """A keyring that imports but fails is reported as a warning, not a print."""
+
+    def setUp(self):
+        self.original_api_key = os.environ.pop("SYNTHESIZE_API_KEY", None)
+
+    def tearDown(self):
+        os.environ.pop("SYNTHESIZE_API_KEY", None)
+        if self.original_api_key is not None:
+            os.environ["SYNTHESIZE_API_KEY"] = self.original_api_key
+
+    @patch("pysynthbio.key_handlers.KEYRING_AVAILABLE", True)
+    @patch(
+        "pysynthbio.key_handlers.keyring.delete_password",
+        side_effect=RuntimeError("keyring is locked"),
+    )
+    def test_clear_warns_when_keyring_fails(self, _delete):
+        from pysynthbio.key_handlers import clear_synthesize_token
+
+        with self.assertWarnsRegex(UserWarning, "keyring is locked"):
+            self.assertTrue(clear_synthesize_token(remove_from_keyring=True))
 
 
 if __name__ == "__main__":

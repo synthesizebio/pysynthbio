@@ -150,11 +150,14 @@ def clear_synthesize_token(remove_from_keyring: bool = False) -> bool:
                 print("API token removed from system keyring.")
             except keyring.errors.PasswordDeleteError:
                 print("No API token was found in the keyring.")
-            except Exception:
-                # This might occur if no token exists or other keyring issues
-                print(
-                    "No API token was found in the keyring, "
-                    "or the keyring could not be accessed."
+            except Exception as exc:
+                # The keyring backend itself failed (locked, missing, denied).
+                warnings.warn(
+                    f"Could not remove the API token from the system keyring "
+                    f"({type(exc).__name__}: {exc}). Unlock or configure your "
+                    "keyring and call clear_synthesize_token("
+                    "remove_from_keyring=True) again.",
+                    stacklevel=2,
                 )
         else:
             warnings.warn(

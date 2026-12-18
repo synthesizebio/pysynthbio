@@ -1,4 +1,4 @@
-"""Small text helpers shared by the VERDICT display code (private)."""
+"""HTML escaping helpers shared by the VERDICT display code (private)."""
 
 from __future__ import annotations
 

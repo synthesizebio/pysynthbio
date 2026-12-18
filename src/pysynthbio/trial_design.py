@@ -52,7 +52,7 @@ from typing import (
     overload,
 )
 
-from ._text import escape_or_dash as _escape
+from ._html import escape_or_dash
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -335,9 +335,11 @@ def _table(headers: Iterable[str], rows: Iterable[Iterable[Any]]) -> str:
         "padding:4px 10px;border-bottom:1px solid #e5e5e5;"
         "text-align:left;vertical-align:top"
     )
-    head = "".join(f"<th style='{cell}'>{_escape(h)}</th>" for h in headers)
+    head = "".join(f"<th style='{cell}'>{escape_or_dash(h)}</th>" for h in headers)
     body = "".join(
-        "<tr>" + "".join(f"<td style='{cell}'>{_escape(v)}</td>" for v in row) + "</tr>"
+        "<tr>"
+        + "".join(f"<td style='{cell}'>{escape_or_dash(v)}</td>" for v in row)
+        + "</tr>"
         for row in rows
     )
     return (
@@ -1066,8 +1068,8 @@ class Arm(_Record):
     def _repr_html_(self) -> str:
         """Notebook display: the arm heading and its treatments table."""
         return (
-            f"<p><strong>{_escape(self.label)}</strong> · "
-            f"{_escape(_label(self.type))}</p>" + self.treatments._repr_html_()
+            f"<p><strong>{escape_or_dash(self.label)}</strong> · "
+            f"{escape_or_dash(_label(self.type))}</p>" + self.treatments._repr_html_()
         )
 
 
@@ -2738,7 +2740,7 @@ class Trial:
         )
         section = _section
         return (
-            f"<div><h3 style='margin:0 0 6px'>{_escape(d.name)}</h3>{overview}"
+            f"<div><h3 style='margin:0 0 6px'>{escape_or_dash(d.name)}</h3>{overview}"
             + section("Arms", self.arms._repr_html_())
             + section("Endpoints", self.endpoints._repr_html_())
             + section("Comparisons", self.comparisons._repr_html_())
@@ -2886,7 +2888,7 @@ class TrialReview:
         if self.assumptions:
             parts.append(
                 f"<details><summary>{len(self.assumptions)} model notes</summary><ul>"
-                + "".join(f"<li>{_escape(a)}</li>" for a in self.assumptions)
+                + "".join(f"<li>{escape_or_dash(a)}</li>" for a in self.assumptions)
                 + "</ul></details>"
             )
         return "".join(parts)

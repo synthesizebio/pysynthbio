@@ -31,10 +31,13 @@ Some features need extra packages. Install them with an extra:
 |---|---|---|
 | `verdict` | matplotlib, IPython | Notebook displays and charts for [VERDICT trial results](/pysynthbio/verdict/trial-results) |
 | `self_hosted` | pyarrow | [Self-hosted models](/pysynthbio/self-hosted) |
+| `all` | All of the above | Every optional feature |
+| `secure` | Nothing extra | Kept so older install commands still work; keyring is now always installed |
 
 ```bash
 pip install "pysynthbio[verdict]"
 pip install "pysynthbio[self_hosted]"
+pip install "pysynthbio[all]"
 ```
 
 ## Development installation
@@ -42,9 +45,16 @@ pip install "pysynthbio[self_hosted]"
 Install the latest development version directly from GitHub:
 
 ```bash
+pip install "git+https://github.com/synthesizebio/pysynthbio.git"
+```
+
+To work on `pysynthbio` itself, clone it and install it with [uv](https://docs.astral.sh/uv/), which uses the pinned versions in `uv.lock`:
+
+```bash
 git clone https://github.com/synthesizebio/pysynthbio.git
 cd pysynthbio
-pip install -e .
+uv sync --locked --all-extras --dev
+uv run pytest
 ```
 
 ## Installing from a GitHub release

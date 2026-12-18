@@ -1,6 +1,6 @@
 """List available models from the Synthesize Bio API."""
 
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 from pysynthbio.http_client import (
     api_request,
@@ -13,7 +13,7 @@ from pysynthbio.http_client import (
 def list_models(
     api_base_url: Optional[str] = None,
     self_hosted: Optional[bool] = None,
-) -> Any:
+) -> Dict[str, Any]:
     """
     List all models available in the Synthesize Bio API.
 

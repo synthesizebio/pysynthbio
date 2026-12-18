@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ._text import escape as _escape
+from ._html import escape
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -243,14 +243,14 @@ class TrialResult:
         card_html = "".join(
             "<div style='border:1px solid #ddd;border-radius:8px;"
             "padding:10px 14px;min-width:150px'>"
-            f"<div style='font-size:12px;color:#666'>{_escape(t)}</div>"
-            f"<div style='font-size:24px;font-weight:600'>{_escape(v)}</div>"
-            f"<div style='font-size:12px;color:#666'>{_escape(c)}</div></div>"
+            f"<div style='font-size:12px;color:#666'>{escape(t)}</div>"
+            f"<div style='font-size:24px;font-weight:600'>{escape(v)}</div>"
+            f"<div style='font-size:12px;color:#666'>{escape(c)}</div></div>"
             for t, v, c in cards
         )
         sections = "".join(
-            f"<details><summary><strong>{_escape(a.title)}</strong> · "
-            f"{_escape(a.status)}</summary>"
+            f"<details><summary><strong>{escape(a.title)}</strong> · "
+            f"{escape(a.status)}</summary>"
             f"{a._table_html()}</details>"
             for a in (self.efficacy, self.safety, self.biology)
         )
@@ -318,7 +318,7 @@ class _Summary:
             "<tr>"
             + "".join(
                 "<td style='padding:8px;border-bottom:1px solid #ddd'>"
-                f"{_escape(v)}</td>"
+                f"{escape(v)}</td>"
                 for v in (
                     a["analysis"].replace("_", " ").title(),
                     a["status"],
@@ -339,16 +339,16 @@ class _Summary:
             ],
         }
         return (
-            f"<h2>{_escape(trial['name'])}</h2>"
-            f"<p>{_escape(p.source)} · Overall status: "
-            f"<strong>{_escape(report['status'])}</strong></p>"
-            f"<p>{_escape(trial.get('registry_id', 'Custom trial'))} "
-            f"· Run: {_escape(p.run_id)}</p>"
-            f"<p><a href='{_escape(p.ui_url)}'>Open this same report in VERDICT</a></p>"
+            f"<h2>{escape(trial['name'])}</h2>"
+            f"<p>{escape(p.source)} · Overall status: "
+            f"<strong>{escape(report['status'])}</strong></p>"
+            f"<p>{escape(trial.get('registry_id', 'Custom trial'))} "
+            f"· Run: {escape(p.run_id)}</p>"
+            f"<p><a href='{escape(p.ui_url)}'>Open this same report in VERDICT</a></p>"
             "<table><thead><tr><th>Analysis</th><th>Status</th><th>Notes</th></tr></thead>"
             f"<tbody>{rows}</tbody></table>"
             "<details><summary>Model and client provenance</summary>"
-            f"<pre>{_escape(json.dumps(provenance, indent=2))}</pre></details>"
+            f"<pre>{escape(json.dumps(provenance, indent=2))}</pre></details>"
         )
 
 
@@ -462,12 +462,12 @@ class _Analysis:
             display(HTML(f"<h2>{self.title}</h2><p>Not requested in this run.</p>"))
             return
         notes = "".join(
-            f"<p>{_escape(i['message'])}</p>" for i in analysis.get("issues", [])
+            f"<p>{escape(i['message'])}</p>" for i in analysis.get("issues", [])
         )
         display(
             HTML(
                 f"<h2>{self.title}</h2><p>Status: "
-                f"<strong>{_escape(analysis['status'])}</strong></p>{notes}"
+                f"<strong>{escape(analysis['status'])}</strong></p>{notes}"
                 + self._table_html()
             )
         )
