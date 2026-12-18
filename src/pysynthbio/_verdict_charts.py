@@ -108,7 +108,7 @@ def plot_efficacy(report: dict[str, Any]) -> None:
     fig, axes = plt.subplots(
         len(rows), 1, figsize=(11, 3.5 * len(rows)), squeeze=False, layout="constrained"
     )
-    for ax, row in zip(axes[:, 0], rows):
+    for ax, row in zip(axes[:, 0], rows, strict=True):
         prediction = row["prediction"]
         for y, field, status, color in [
             (1, "probability_significant", "status", PURPLE),
@@ -239,7 +239,7 @@ def plot_safety(report: dict[str, Any], comparison_id: str | None = None) -> Non
             if len(values) == 2 and all(v is not None for v in values):
                 ax.plot(values, [y, y], color="#C7C1CD", linewidth=3)
             for arm_index, (arm, v, color) in enumerate(
-                zip(arms, values, [PURPLE, TEAL])
+                zip(arms, values, [PURPLE, TEAL], strict=False)
             ):
                 if v is None:
                     ax.annotate(
@@ -287,7 +287,7 @@ def plot_safety(report: dict[str, Any], comparison_id: str | None = None) -> Non
         )
         ax.invert_yaxis()
         ax.xaxis.set_major_formatter(PercentFormatter(1))
-        for arm, color in zip(arms, [PURPLE, TEAL]):
+        for arm, color in zip(arms, [PURPLE, TEAL], strict=False):
             ax.scatter([], [], color=color, label=labels[arm])
         ax.legend(loc="lower right", frameon=False)
         ax.set_title(

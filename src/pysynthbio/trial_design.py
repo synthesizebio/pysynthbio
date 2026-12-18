@@ -2129,8 +2129,8 @@ class Trial:
         names = list(sweeps)
         variants = TrialSet()
         for values in itertools.product(*(list(sweeps[n]) for n in names)):
-            label = ", ".join(f"{n}={v}" for n, v in zip(names, values))
-            changes = dict(zip(names, values))
+            label = ", ".join(f"{n}={v}" for n, v in zip(names, values, strict=True))
+            changes = dict(zip(names, values, strict=True))
             variants.add(label, self.variant(f"{self.name} ({label})", **changes))
         return variants
 
