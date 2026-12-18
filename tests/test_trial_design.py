@@ -123,6 +123,35 @@ def test_variants_are_independent_and_keys_are_valid():
     assert VerdictClient._DESIGN_KEY.match(key)
 
 
+def test_edit_changes_the_disease():
+    trial = hcc_trial()
+    assert trial.edit(disease="psoriasis") is trial
+    assert trial.population.disease == "psoriasis"
+
+
+def test_edit_sets_the_mondo_id_and_keeps_the_disease_name():
+    trial = hcc_trial()
+    trial.edit(mondo_id="MONDO:0007256")
+    assert trial.population.conditions == [
+        {"name": "hepatocellular carcinoma", "mondoId": "MONDO:0007256"}
+    ]
+
+
+def test_variant_changes_the_disease_of_the_copy_only():
+    trial = hcc_trial()
+    variant = trial.variant(disease="psoriasis")
+    assert variant.population.disease == "psoriasis"
+    assert trial.population.disease == "hepatocellular carcinoma"
+
+
+def test_vary_runs_each_variant_with_its_labelled_disease():
+    trial = hcc_trial()
+    variants = trial.vary(disease=["psoriasis", "lupus"])
+    assert variants["disease=psoriasis"].population.disease == "psoriasis"
+    assert variants["disease=lupus"].population.disease == "lupus"
+    assert trial.population.disease == "hepatocellular carcinoma"
+
+
 def test_imports_the_form_draft():
     proposal = json.loads(
         (Path(__file__).parent / "data" / "import_proposal.json").read_text()

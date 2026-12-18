@@ -1302,6 +1302,9 @@ class Trial:
     def _apply(self, details, population, analyses) -> None:
         if details:
             self.details.edit(**details)
+        # edit() passes the same dict to a staged copy first; popping from the
+        # caller's dict made the real apply miss disease and mondo_id.
+        population = dict(population)
         disease = population.pop("disease", None)
         mondo = population.pop("mondo_id", None)
         if disease is not None or mondo is not None:
