@@ -42,6 +42,10 @@ def test_per_model_env_var_naming():
         per_model_env_var("gem-1-sc_reference-conditioning")
         == "SYNTHESIZE_API_BASE_URL__GEM_1_SC"
     )
+    assert (
+        per_model_env_var("gem-1-bulk_condition-on-sample-ids")
+        == "SYNTHESIZE_API_BASE_URL__GEM_1_BULK"
+    )
 
 
 def test_resolve_base_url_per_model(monkeypatch):
