@@ -4,14 +4,41 @@ Loading files, inspecting result properties, and drawing charts never execute
 models. Only VerdictClient.run_trial submits a trial; its retry key is explicit.
 """
 
-import html
+from __future__ import annotations
+
 import importlib.metadata
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from ._text import escape as _escape
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 
-def load_trial(path):
-    """Read a workflow input JSON file. No API calls or inference."""
+def load_trial(path: str | Path) -> dict[str, Any]:
+    """Read a workflow input JSON file. No API calls or inference.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        The workflow input JSON file.
+
+    Returns
+    -------
+    dict
+        The trial input, with at least ``trial`` and ``requested_analyses``.
+
+    Raises
+    ------
+    OSError
+        If the file cannot be read.
+    json.JSONDecodeError
+        If the file is not valid JSON.
+    ValueError
+        If the JSON is not a VERDICT trial workflow input.
+    """
     value = json.loads(Path(path).read_text(encoding="utf-8"))
     if (
         not isinstance(value, dict)
@@ -22,13 +49,39 @@ def load_trial(path):
     return value
 
 
-def load_trial_result(path, *, api_base_url="https://verdict.synthesize.bio"):
-    """Read a saved report offline. Does not submit, poll, or contact the API."""
+def load_trial_result(
+    path: str | Path, *, api_base_url: str = "https://verdict.synthesize.bio"
+) -> TrialResult:
+    """Read a saved report offline. Does not submit, poll, or contact the API.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        A report saved with :meth:`TrialResult.save_json`.
+    api_base_url : str, optional
+        The VERDICT host used to build the report's ``ui_url``. Defaults to
+        ``https://verdict.synthesize.bio``.
+
+    Returns
+    -------
+    TrialResult
+        The saved report.
+
+    Raises
+    ------
+    OSError
+        If the file cannot be read.
+    json.JSONDecodeError
+        If the file is not valid JSON.
+    ValueError
+        If the JSON is not a VERDICT trial result, or has a non-live component.
+    """
     report = json.loads(Path(path).read_text(encoding="utf-8"))
     return TrialResult(report, api_base_url.rstrip("/"), "Saved API report · offline")
 
 
-def _comparable_request(value):
+def _comparable_request(value: Any) -> Any:
+    """A copy of a trial request with defaults filled in, for comparison."""
     normalized = json.loads(json.dumps(value))
     for endpoint in normalized["trial"]["endpoints"]:
         analysis = endpoint.get("outcome_analysis")
@@ -37,7 +90,10 @@ def _comparable_request(value):
     return normalized
 
 
-def _validate_report(report, run_id=None, trial_input=None):
+def _validate_report(
+    report: Any, run_id: str | None = None, trial_input: Any = None
+) -> None:
+    """Raise ValueError unless ``report`` is a live trial report (for this run)."""
     if not isinstance(report, dict) or not all(
         k in report for k in ("run_id", "request", "components", "analyses", "status")
     ):
@@ -58,11 +114,8 @@ def _validate_report(report, run_id=None, trial_input=None):
         raise ValueError("Report contains a non-live component")
 
 
-def _escape(value):
-    return html.escape(str(value), quote=True)
-
-
-def _provenance():
+def _provenance() -> dict[str, str]:
+    """The installed pysynthbio version and git commit, for report provenance."""
     try:
         package = importlib.metadata.distribution("pysynthbio")
         direct = json.loads(package.read_text("direct_url.json") or "{}")
@@ -76,9 +129,35 @@ def _provenance():
 
 
 class TrialResult:
-    """Saved scientific report with notebook-friendly views and raw data access."""
+    """Saved scientific report with notebook-friendly views and raw data access.
 
-    def __init__(self, report, api_base_url, source, execution=None):
+    Get one from :meth:`VerdictClient.run_trial`, :meth:`VerdictClient.get_trial_result`
+    or :func:`load_trial_result` rather than constructing it directly.
+
+    Parameters
+    ----------
+    report : dict
+        The full VERDICT trial report.
+    api_base_url : str
+        The VERDICT host, used to build :attr:`ui_url`.
+    source : str
+        Where the report came from, shown in the summary.
+    execution : dict, optional
+        The deployment's execution metadata, kept in :attr:`provenance`.
+
+    Raises
+    ------
+    ValueError
+        If ``report`` is not a VERDICT trial result, or has a non-live component.
+    """
+
+    def __init__(
+        self,
+        report: dict[str, Any],
+        api_base_url: str,
+        source: str,
+        execution: dict[str, Any] | None = None,
+    ):
         _validate_report(report)
         self.raw = report
         self.run_id = report["run_id"]
@@ -87,13 +166,21 @@ class TrialResult:
         # Local client provenance is separate from the report's model provenance.
         self.provenance = {"local_client": _provenance(), "execution": execution}
 
-    def headlines(self):
-        """The numbers to read first (P(Success), main efficacy, serious AEs)."""
+    def headlines(self) -> dict[str, Any]:
+        """The numbers to read first (P(Success), main efficacy, serious AEs).
+
+        Returns
+        -------
+        dict
+            ``status``, plus ``p_success`` and ``historical_odds``, the main
+            comparison's efficacy values, and one ``serious_ae: <arm>`` entry per
+            arm, when the report has them. Missing values are None.
+        """
         from ._report_tables import headlines
 
         return headlines(self.raw)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         from ._report_tables import percent
 
         h = self.headlines()
@@ -125,7 +212,8 @@ class TrialResult:
         )
         return "\n".join(lines)
 
-    def _repr_html_(self):
+    def _repr_html_(self) -> str:
+        """Notebook display: summary, headline cards and one section per analysis."""
         from ._report_tables import percent
 
         h = self.headlines()
@@ -173,43 +261,56 @@ class TrialResult:
             + sections
         )
 
-    def save_json(self, path):
-        """Write the complete report to a local JSON file; never call the API."""
+    def save_json(self, path: str | Path) -> None:
+        """Write the complete report to a local JSON file; never call the API.
+
+        Parameters
+        ----------
+        path : str or pathlib.Path
+            Where to write the file (overwritten if it exists).
+        """
         Path(path).write_text(json.dumps(self.raw, indent=2), encoding="utf-8")
 
     @property
-    def summary(self):
+    def summary(self) -> _Summary:
+        """Run status, per-analysis statuses and provenance."""
         return _Summary(self)
 
     @property
-    def biology(self):
+    def biology(self) -> _Analysis:
+        """The Biology analysis: ``.table``, ``.data`` and ``.plot()``."""
         return _Analysis(self, "biology", "Biology", "plot_biology")
 
     @property
-    def efficacy(self):
+    def efficacy(self) -> _Analysis:
+        """The Efficacy analysis: ``.table``, ``.data`` and ``.plot()``."""
         return _Analysis(self, "efficacy", "Efficacy", "plot_efficacy")
 
     @property
-    def safety(self):
+    def safety(self) -> _Analysis:
+        """The Safety (toxicity) analysis: ``.table``, ``.data`` and ``.plot()``."""
         return _Analysis(self, "toxicity", "Safety", "plot_safety")
 
 
 class _Summary:
-    def __init__(self, prediction):
+    """A report's overall view: statuses, issues and provenance."""
+
+    def __init__(self, prediction: TrialResult):
         self.prediction = prediction
 
     @property
-    def data(self):
+    def data(self) -> list[dict[str, Any]]:
         """Analysis statuses and issues, without making network requests."""
         return self.prediction.raw["analyses"]
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return "\n".join(
             [repr(self.prediction), self.prediction.ui_url]
             + [f"{a['analysis']}: {a['status']}" for a in self.data]
         )
 
-    def _repr_html_(self):
+    def _repr_html_(self) -> str:
+        """Notebook display: statuses table and provenance."""
         p = self.prediction
         report = p.raw
         trial = report["request"]["trial"]
@@ -252,7 +353,9 @@ class _Summary:
 
 
 class _Analysis:
-    def __init__(self, prediction, kind, title, plot_name):
+    """One analysis of a report (efficacy, toxicity or biology)."""
+
+    def __init__(self, prediction: TrialResult, kind: str, title: str, plot_name: str):
         self.prediction, self.kind, self.title, self.plot_name = (
             prediction,
             kind,
@@ -261,7 +364,7 @@ class _Analysis:
         )
 
     @property
-    def data(self):
+    def data(self) -> dict[str, Any]:
         """This analysis's metadata and model outputs, without network requests."""
         analysis = next(
             (a for a in self.prediction.raw["analyses"] if a["analysis"] == self.kind),
@@ -279,12 +382,13 @@ class _Analysis:
         return {"analysis": analysis, "components": components}
 
     @property
-    def status(self):
+    def status(self) -> str:
+        """The analysis status, or ``"not requested"``."""
         analysis = self.data["analysis"]
         return "not requested" if analysis is None else analysis["status"]
 
     @property
-    def table(self):
+    def table(self) -> pd.DataFrame:
         """This analysis as a readable pandas DataFrame (no network requests).
 
         Efficacy: one row per comparison and endpoint. Safety: events by arm.
@@ -298,7 +402,8 @@ class _Analysis:
             "biology": tables.biology_table,
         }[self.kind](self.prediction.raw)
 
-    def _table_html(self):
+    def _table_html(self) -> str:
+        """The table as HTML, probabilities formatted as percentages."""
         table = self.table
         if table.empty:
             return "<p>No predictions.</p>"
@@ -312,15 +417,28 @@ class _Analysis:
             formatted[column] = formatted[column].map(percent)
         return formatted.to_html(na_rep="—", index=self.kind != "efficacy")
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         table = self.table
         body = "" if table.empty else "\n" + table.head(15).to_string()
         hint = "(.table for the DataFrame, .data for records, .plot() for charts)"
         return f"{self.title}: {self.status}{body}\n{hint}"
 
-    def plot(self, **selection):
+    def plot(self, **selection: Any) -> None:
         """Plot saved model outputs; no inference. Biology accepts contrast/tissue_id;
         safety accepts comparison_id. Requires the pysynthbio[verdict] extra.
+
+        Parameters
+        ----------
+        **selection : Any
+            ``contrast`` and ``tissue_id`` for biology, ``comparison_id`` for
+            safety; none for efficacy.
+
+        Raises
+        ------
+        ImportError
+            If the ``pysynthbio[verdict]`` extra is not installed.
+        ValueError
+            If the selected comparison, contrast or tissue is not in the report.
         """
         try:
             from . import _verdict_charts
@@ -332,7 +450,8 @@ class _Analysis:
             self.prediction.raw, **selection
         )
 
-    def _ipython_display_(self):
+    def _ipython_display_(self) -> None:
+        """Notebook display: status, notes, table and (if available) charts."""
         from IPython.display import HTML, display
 
         report = self.prediction.raw

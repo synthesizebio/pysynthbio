@@ -14,14 +14,17 @@ from ._tissue_names import TISSUE_NAMES
 
 
 def _trial(report: dict[str, Any]) -> dict[str, Any]:
+    """The trial section of a report's request."""
     return report["request"]["trial"]
 
 
 def _requested(report: dict[str, Any], kind: str) -> bool:
+    """Whether the run requested analysis ``kind``."""
     return kind in report["request"].get("requested_analyses", [])
 
 
 def _outputs(report: dict[str, Any], component: str) -> list[dict[str, Any]]:
+    """A component's outputs, or an empty list if it is absent."""
     for item in report.get("components", []):
         if item["component"] == component:
             return item.get("outputs") or []
@@ -29,6 +32,7 @@ def _outputs(report: dict[str, Any], component: str) -> list[dict[str, Any]]:
 
 
 def _arm_labels(report: dict[str, Any]) -> dict[str, str]:
+    """Arm IDs to display labels (the ID when an arm has no label)."""
     return {
         arm["arm_id"]: arm.get("label") or arm["arm_id"]
         for arm in _trial(report)["arms"]
@@ -36,6 +40,7 @@ def _arm_labels(report: dict[str, Any]) -> dict[str, str]:
 
 
 def _role(endpoint: dict[str, Any]) -> str:
+    """An endpoint's role: ``primary``, ``secondary`` or ``not stated``."""
     analysis = endpoint.get("outcome_analysis")
     if not analysis:
         return "not stated"
@@ -43,6 +48,20 @@ def _role(endpoint: dict[str, Any]) -> str:
 
 
 def comparison_label(report: dict[str, Any], comparison: dict[str, Any]) -> str:
+    """``"<experimental> vs <comparator>"`` for a request comparison.
+
+    Parameters
+    ----------
+    report : dict
+        The trial report.
+    comparison : dict
+        One entry of the request's ``comparisons``.
+
+    Returns
+    -------
+    str
+        The label. An unknown arm ID shows as ``None``.
+    """
     arms = _arm_labels(report)
     experimental = arms.get(comparison["experimental_arm_id"])
     comparator = arms.get(comparison["comparator_arm_id"])
@@ -51,7 +70,19 @@ def comparison_label(report: dict[str, Any], comparison: dict[str, Any]) -> str:
 
 def efficacy_table(report: dict[str, Any]) -> pd.DataFrame:
     """One row per comparison and endpoint: probability of significance, direction
-    and magnitude, or the predicted hazard ratio for survival endpoints."""
+    and magnitude, or the predicted hazard ratio for survival endpoints.
+
+    Parameters
+    ----------
+    report : dict
+        The trial report.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Comparisons in trial order, primary endpoints first within each. Empty
+        (with the same columns) when efficacy was not requested.
+    """
     columns = [
         "comparison",
         "endpoint",
@@ -114,6 +145,7 @@ def efficacy_table(report: dict[str, Any]) -> pd.DataFrame:
 
 
 def _overall_query(report: dict[str, Any]) -> str | None:
+    """The query ID of the "any serious adverse event" query, if requested."""
     for query in report["request"].get("safety_queries", []):
         if (
             query.get("seriousness") == "serious"
@@ -130,6 +162,19 @@ def safety_table(
 
     Rows are events (overall first, then highest rate); columns are arms. Missing
     values mean the model made no prediction for that event and arm.
+
+    Parameters
+    ----------
+    report : dict
+        The trial report.
+    include_overall : bool, optional
+        Include the "Any serious adverse event" row. Defaults to True.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Predicted incidence by event and arm; empty when toxicity was not
+        requested or nothing was predicted.
     """
     if not _requested(report, "toxicity"):
         return pd.DataFrame()
@@ -178,7 +223,19 @@ def safety_table(
 
 
 def biology_table(report: dict[str, Any]) -> pd.DataFrame:
-    """Mean absolute log2 CPM change between arms, by tissue (rows) and comparison."""
+    """Mean absolute log2 CPM change between arms, by tissue (rows) and comparison.
+
+    Parameters
+    ----------
+    report : dict
+        The trial report.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Tissues sorted by the first comparison's change, largest first; empty
+        when biology was not requested or nothing was predicted.
+    """
     if not _requested(report, "biology"):
         return pd.DataFrame()
     trial = _trial(report)
@@ -186,7 +243,7 @@ def biology_table(report: dict[str, Any]) -> pd.DataFrame:
         c["comparison_id"]: comparison_label(report, c)
         for c in trial.get("comparisons", [])
     }
-    rows: dict[str, dict[str, float]] = {}
+    rows: dict[str, dict[str, float | None]] = {}
     for o in _outputs(report, "gem2"):
         contrast = o.get("contrast") or {}
         if (
@@ -209,7 +266,21 @@ def biology_table(report: dict[str, Any]) -> pd.DataFrame:
 
 def headlines(report: dict[str, Any]) -> dict[str, Any]:
     """The few numbers to read first: overall status, P(Success) against historical
-    odds, the main comparison's primary result and the overall serious-event rate."""
+    odds, the main comparison's primary result and the overall serious-event rate.
+
+    Parameters
+    ----------
+    report : dict
+        The trial report.
+
+    Returns
+    -------
+    dict
+        ``status``, then (when present) ``p_success``, ``historical_odds``,
+        ``main_comparison``, ``main_endpoint``, ``p_significant``,
+        ``p_favors_experimental``, ``hazard_ratio`` and one ``serious_ae: <arm>``
+        per arm. NaN values become None.
+    """
     out: dict[str, Any] = {"status": report.get("status")}
     for analysis in report.get("analyses", []):
         if analysis["analysis"] == "trial_characteristics":
@@ -242,6 +313,18 @@ def headlines(report: dict[str, Any]) -> dict[str, Any]:
 
 
 def percent(value: Any) -> str:
+    """Format a probability as a percentage (one decimal below 10%).
+
+    Parameters
+    ----------
+    value : float or None
+        A probability between 0 and 1.
+
+    Returns
+    -------
+    str
+        For example ``"4.2%"`` or ``"37%"``; ``"—"`` for None or NaN.
+    """
     if value is None or (isinstance(value, float) and pd.isna(value)):
         return "—"
     pct = value * 100

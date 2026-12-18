@@ -1,6 +1,6 @@
 """Get example queries for models from the Synthesize Bio API."""
 
-from typing import Optional
+from typing import Any, Optional
 
 from pysynthbio.http_client import (
     api_request,
@@ -14,7 +14,7 @@ def get_example_query(
     model_id: str,
     api_base_url: Optional[str] = None,
     self_hosted: Optional[bool] = None,
-):
+) -> Any:
     """
     Get the example query for a given model.
 
