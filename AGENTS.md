@@ -33,11 +33,11 @@ response handling.
 | Path | What it holds |
 |---|---|
 | `src/pysynthbio/__init__.py` | The public API. Anything not exported here is private. |
-| `http_client.py` | The one HTTP layer: `api_request`, base-URL resolution, the `SynthesizeAPIError` family, and the self-hosted (Arrow) helpers |
+| `http_client.py` | The HTTP layer for the GEM/Platform API: `api_request`, base-URL resolution, the `SynthesizeAPIError` family, and the self-hosted (Arrow) helpers |
 | `key_handlers.py` | Token handling: the `SYNTHESIZE_API_KEY` environment variable, plus optional keyring |
 | `call_model_api.py` | `predict_query` and polling |
 | `output_transformers.py`, `gem2_output_transformers.py`, `arrow_transformers.py` | API responses to pandas |
-| `verdict.py`, `trials.py`, `trial_design.py` | VERDICT client, trial results, and the Trial design API |
+| `verdict.py`, `trials.py`, `trial_design.py` | VERDICT client (its own HTTP layer: `VerdictClient._request`, `VerdictAPIError`, `VERDICT_API_KEY`), trial results, and the Trial design API |
 | `_verdict_charts.py`, `_report_tables.py` | Private display helpers (need the `verdict` extra) |
 | `_tissue_names.py` | Generated data. Do not edit by hand. |
 | `docs-external/` | User docs, built by Mintlify and served at docs.synthesize.bio |
@@ -45,11 +45,17 @@ response handling.
 
 ## Code conventions
 
-- **Reuse the shared layer; don't add a parallel one.** HTTP calls go through
-  `http_client`. API errors subclass `SynthesizeAPIError`. Tokens come from
-  `key_handlers`. If a new feature seems to need its own requests wrapper,
-  error base class or credential lookup, stop and say so in the PR, rather
-  than adding one.
+- **Reuse the existing layer for the API you're calling; don't add a
+  parallel one.** There are two, and they use different credentials:
+  - GEM/Platform calls go through `http_client.api_request`, raise
+    `SynthesizeAPIError` subclasses, and get the token from `key_handlers`
+    (`SYNTHESIZE_API_KEY`).
+  - VERDICT calls go through `VerdictClient._request`, raise
+    `VerdictAPIError` subclasses, and use `VERDICT_API_KEY`.
+
+  Don't route one API through the other's layer. If a new feature seems to
+  need a third requests wrapper, error base class or credential lookup, stop
+  and say so in the PR, rather than adding one.
 - **Public functions get type hints and NumPy-style docstrings**
   (`Parameters`, `Returns`, `Raises`), like `http_client.py` and
   `call_model_api.py`. Private helpers need at least a one-line docstring.
@@ -64,9 +70,11 @@ response handling.
   interactive token prompt in `key_handlers`.
 - **Error messages say what to do next.** Example: "Set SYNTHESIZE_API_KEY or
   call set_synthesize_token()", not "Unauthorized".
-- **Optional dependencies stay optional.** Import matplotlib, IPython and
-  pyarrow inside the function that needs them. If one is missing, raise an
-  error that names the extra to install (`pip install pysynthbio[verdict]`).
+- **Optional dependencies stay optional.** Import them inside the function
+  that needs them. If one is missing, raise an error that names the right
+  extra: matplotlib and IPython come from `pip install pysynthbio[verdict]`,
+  pyarrow from `pip install pysynthbio[self_hosted]` (see
+  `arrow_transformers._require_pyarrow()`).
 - **Keep modules small.** Before adding to a module that is already over
   about 800 lines (`trial_design.py`), consider splitting it. Before copying
   a helper (`_escape`, collection methods), check whether one already exists.
