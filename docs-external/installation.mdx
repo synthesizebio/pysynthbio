@@ -23,6 +23,20 @@ Verify the install:
 pip show pysynthbio
 ```
 
+## Optional extras
+
+Some features need extra packages. Install them with an extra:
+
+| Extra | Adds | Needed for |
+|---|---|---|
+| `verdict` | matplotlib, IPython | Notebook displays and charts for [VERDICT trial results](/pysynthbio/verdict/trial-results) |
+| `self_hosted` | pyarrow | [Self-hosted models](/pysynthbio/self-hosted) |
+
+```bash
+pip install "pysynthbio[verdict]"
+pip install "pysynthbio[self_hosted]"
+```
+
 ## Development installation
 
 Install the latest development version directly from GitHub:
