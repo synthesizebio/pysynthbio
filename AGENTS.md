@@ -15,11 +15,12 @@ uv sync --locked --all-extras --dev   # install; fails if uv.lock is stale
 uv run pytest --ignore=tests/test_local_integration.py   # unit tests, no network
 uv run ruff check .
 uv run black --check .
-uv run mypy src                       # not clean yet: add no new errors
 ```
 
-Run all of these before opening a PR. CI runs pytest on Python 3.10, 3.11 and
-3.12, plus ruff and black. CI does not run mypy yet, so check it yourself.
+Run all of these before opening a PR. CI runs the same checks: pytest on
+Python 3.10, 3.11 and 3.12, plus ruff and black. mypy was deliberately taken out
+of the required checks (PR #13), so don't add it to CI or treat its output as
+blocking.
 
 The integration tests in `tests/test_local_integration.py` call the real API
 and submit real predictions. They skip unless `SYNTHESIZE_API_KEY` and
@@ -56,18 +57,22 @@ response handling.
   Don't route one API through the other's layer. If a new feature seems to
   need a third requests wrapper, error base class or credential lookup, stop
   and say so in the PR, rather than adding one.
-- **Public functions get type hints and NumPy-style docstrings**
-  (`Parameters`, `Returns`, `Raises`), like `http_client.py` and
-  `call_model_api.py`. Private helpers need at least a one-line docstring.
+- **Public functions get type hints and a docstring** that covers
+  parameters, return value and raised errors. Match the docstring style of the
+  module you're in: NumPy style (`Parameters`, `Returns`, `Raises`) in
+  `http_client.py` and `call_model_api.py`, Google style (`Args:`) in
+  `key_handlers.py`. Don't restyle existing docstrings in an unrelated PR.
 - **Export public names in `__init__.py`** using the `from .x import Name as
   Name` form already there. Prefix private modules and helpers with `_`.
 - **Don't mutate arguments.** Copy a caller's dict or DataFrame before
   changing it.
-- **Every network call has a timeout.** Polling loops use `time.monotonic()`
-  for elapsed time and have a maximum wait.
-- **Library code doesn't `print`.** Use `warnings.warn(message, Category,
-  stacklevel=2)` for warnings, and exceptions for errors. The exception is the
-  interactive token prompt in `key_handlers`.
+- **Every network call has a timeout, and every polling loop has a maximum
+  wait.** In new code, prefer `time.monotonic()` for measuring elapsed time.
+- **Don't add new `print` calls to library code.** Use
+  `warnings.warn(message, Category, stacklevel=2)` for warnings, and exceptions
+  for errors. The existing `print` calls are the interactive token prompt
+  (in `key_handlers`, and `predict_query`'s `auto_authenticate` path); leave
+  them unless a PR is about that prompt.
 - **Error messages say what to do next.** Example: "Set SYNTHESIZE_API_KEY or
   call set_synthesize_token()", not "Unauthorized".
 - **Optional dependencies stay optional.** Import them inside the function
@@ -75,16 +80,19 @@ response handling.
   extra: matplotlib and IPython come from `pip install pysynthbio[verdict]`,
   pyarrow from `pip install pysynthbio[self_hosted]` (see
   `arrow_transformers._require_pyarrow()`).
-- **Keep modules small.** Before adding to a module that is already over
-  about 800 lines (`trial_design.py`), consider splitting it. Before copying
-  a helper (`_escape`, collection methods), check whether one already exists.
+- **Don't duplicate helpers.** Before copying one (`_escape`, collection
+  methods), check whether it already exists. When a feature adds a lot of
+  code, prefer a new module over growing a large one; `trial_design.py` is
+  already about 2,000 lines.
 
 ## Tests
 
 - Unit tests never touch the network. Mock HTTP with `unittest.mock.patch` or
   `responses`, and use `monkeypatch` for environment variables. Follow the
   patterns in `tests/test_http_client.py`.
-- A bug fix comes with a test that fails without the fix.
+- A fix to request, response or output handling comes with a test that
+  fails without the fix. Small fixes elsewhere (wording, docs, config) don't
+  need one.
 - New public functions get tests for the success path and for each error they
   document.
 
@@ -130,8 +138,9 @@ adjusted for language style (`snake_case` in both).
 - Title: `type(APP-1234): summary`, for example
   `fix(APP-3412): stop key_handlers raising TypeError`. Types: `feat`, `fix`,
   `docs`, `chore`, `refactor`, `test`. Include the Linear ticket.
-- One concern per PR. Split refactors from features. Over about 800 changed
-  lines, split the PR or explain why it can't be split.
+- One concern per PR. Split refactors from features. If a PR is large,
+  explain in the description why it can't be split, and point reviewers at
+  the parts that need the closest look.
 - Fill in `.github/pull_request_template.md`. Under "How has this been
   tested?", say exactly what you ran.
 - Someone other than the person who requested the change must review it.
