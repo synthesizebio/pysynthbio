@@ -2,6 +2,7 @@ import getpass
 import os
 import warnings
 import webbrowser
+from typing import Optional
 
 try:
     import keyring
@@ -10,13 +11,15 @@ try:
 except Exception:
     KEYRING_AVAILABLE = False
     warnings.warn(
-        "Failed to import 'keyring' `use_keyring` will fail:"
-        "\n Do pip install keyring if you'd like this feature \n",
+        "Failed to import 'keyring', so `use_keyring` will not work. "
+        "Reinstall it with: pip install --upgrade keyring",
         stacklevel=2,
     )
 
 
-def set_synthesize_token(use_keyring=False, token=None):
+def set_synthesize_token(
+    use_keyring: bool = False, token: Optional[str] = None
+) -> bool:
     """
     Securely prompts for and stores the Synthesize Bio API
     token in the environment.
@@ -67,16 +70,17 @@ def set_synthesize_token(use_keyring=False, token=None):
                 )
         else:
             warnings.warn(
-                "Package 'keyring' is not installed. Token not stored in keyring.",
+                "Package 'keyring' could not be imported, so the token was not "
+                "stored in the keyring. Reinstall it with: "
+                "pip install --upgrade keyring",
                 stacklevel=2,
             )
-            print("To store token in keyring, install with: pip install keyring")
 
     print("API token set for current session.")
     return True
 
 
-def load_synthesize_token_from_keyring():
+def load_synthesize_token_from_keyring() -> bool:
     """
     Loads the previously stored Synthesize Bio API token from the system
     keyring and sets it in the environment for the current session.
@@ -90,11 +94,11 @@ def load_synthesize_token_from_keyring():
     """
     if not KEYRING_AVAILABLE:
         warnings.warn(
-            "Package 'keyring' is not installed.",
-            "Cannot load token from keyring.",
+            "Package 'keyring' could not be imported, so the token cannot be "
+            "loaded from the keyring. Reinstall it with: "
+            "pip install --upgrade keyring",
             stacklevel=2,
         )
-        print("To use this feature, install with: pip install keyring")
         return False
 
     try:
@@ -111,7 +115,7 @@ def load_synthesize_token_from_keyring():
         return False
 
 
-def clear_synthesize_token(remove_from_keyring=False):
+def clear_synthesize_token(remove_from_keyring: bool = False) -> bool:
     """
     Clears the Synthesize Bio API token from the environment for the
     current Python session. This is useful for security purposes when you've finished
@@ -149,21 +153,21 @@ def clear_synthesize_token(remove_from_keyring=False):
             except Exception:
                 # This might occur if no token exists or other keyring issues
                 print(
-                    "No API token was found in the keyring",
-                    " or could not access keyring.",
+                    "No API token was found in the keyring, "
+                    "or the keyring could not be accessed."
                 )
         else:
             warnings.warn(
-                "Package 'keyring' is not installed.",
-                "Cannot remove token from keyring.",
+                "Package 'keyring' could not be imported, so the token cannot be "
+                "removed from the keyring. Reinstall it with: "
+                "pip install --upgrade keyring",
                 stacklevel=2,
             )
-    print("To use this feature, install with: pip install keyring")
 
     return True
 
 
-def has_synthesize_token():
+def has_synthesize_token() -> bool:
     """
     Checks whether a Synthesize Bio API token is currently set in the
     environment. Useful for conditional code that requires an API token.
