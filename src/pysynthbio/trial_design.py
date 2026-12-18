@@ -1300,6 +1300,10 @@ class Trial:
         return self
 
     def _apply(self, details, population, analyses) -> None:
+        """Apply validated edits. Does not modify ``details`` or ``population``."""
+        # edit() applies the same dicts twice (to a staged copy, then to self),
+        # so pop from a copy, or the second pass loses disease and mondo_id.
+        population = dict(population)
         if details:
             self.details.edit(**details)
         disease = population.pop("disease", None)
