@@ -155,7 +155,7 @@ Trial Import needs a VERDICT deployment with Trial Import enabled. See the [VERD
 | `VerdictAPIError` | The server returned an HTTP error or a response that isn't JSON | `status_code`, `details` (the server's structured error, including validation details) |
 | `TrialTimeoutError` | A trial is still running when `run_trial()` or `wait_for_trial()` stops waiting. Subclass of `TimeoutError`. | `run_id`: pass it to `wait_for_trial()` |
 | `TrialRunError` | A trial finished without a report, for example because it failed | `run_id`, `status` (the server's run status) |
-| `ValueError` | A missing API key, an invalid `api_base_url`, an unusable idempotency key or timeout, or a bad `import_trial()` argument. Raised before anything is sent. | |
+| `ValueError` | Usually a bad argument: a missing API key, an invalid `api_base_url`, an unusable idempotency key or timeout, or a bad `import_trial()` argument. These are raised before anything is sent. But `run_trial()` and `get_trial_result()` also raise `ValueError` when the returned report doesn't match the run (wrong run ID, a different trial input, or a non-live component), and by then the trial has already been submitted. Don't treat `ValueError` alone as meaning nothing was submitted when you decide whether to retry. | |
 
 ```python
 from pysynthbio import VerdictAPIError

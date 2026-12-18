@@ -158,7 +158,9 @@ def _overall_query(report: dict[str, Any]) -> str | None:
 def safety_table(
     report: dict[str, Any], *, include_overall: bool = True
 ) -> pd.DataFrame:
-    """Predicted share of patients with each serious adverse event, by arm.
+    """Predicted share of patients with each requested adverse event, by arm.
+
+    Every safety query in the trial is included, whatever its seriousness.
 
     Rows are events (overall first, then highest rate); columns are arms. Missing
     values mean the model made no prediction for that event and arm.
