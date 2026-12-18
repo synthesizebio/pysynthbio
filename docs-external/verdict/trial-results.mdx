@@ -1,0 +1,98 @@
+---
+title: "Trial results"
+description: "Read, save, tabulate and plot VERDICT trial reports with TrialResult."
+---
+
+A `TrialResult` holds one VERDICT trial report. You get one from `client.run_trial()`, `client.wait_for_trial()`, `client.get_trial_result()` or [`trial.run()`](/pysynthbio/verdict/trial-design), or by loading a saved report.
+
+Reading a result, building its tables and drawing its charts never runs a model or contacts the API.
+
+## Displaying a result
+
+```python
+result = client.get_trial_result(run_id)
+result          # in a notebook: a summary, headline cards and a section per analysis
+print(result)   # in a terminal: the same headlines as text
+```
+
+The display shows the overall status, P(Success) against historical odds (when the trial requested `trial_characteristics`), the main efficacy result, the rate of any serious adverse event per arm, and the status of each analysis. It also links to the same report in the VERDICT web app.
+
+## Headline numbers
+
+```python
+result.headlines()
+```
+
+`headlines()` returns a dictionary of the numbers to read first. Keys appear only when the report has the data:
+
+| Key | Meaning |
+|---|---|
+| `status` | Overall report status |
+| `p_success`, `historical_odds` | P(Success) and the historical reference probability |
+| `main_comparison`, `main_endpoint` | The first row of the efficacy table: the first comparison, primary endpoints first |
+| `p_significant`, `p_favors_experimental`, `hazard_ratio` | That row's estimates |
+| `serious_ae: <arm>` | Probability of any serious adverse event in each arm |
+
+## Tables
+
+Each analysis has a `table` property that returns a pandas DataFrame:
+
+```python
+result.efficacy.table   # one row per comparison and endpoint
+result.safety.table     # predicted share of patients with each requested adverse event, by arm
+result.biology.table    # mean absolute log2 CPM change by tissue and comparison
+```
+
+The safety table has one row per event (any serious adverse event first) and one column per arm; a missing value means the model made no prediction for that event and arm. The efficacy table keeps the trial's comparison order, lists primary endpoints first, and has the columns `comparison`, `endpoint`, `role`, `p_significant`, `p_favors_experimental`, `expected_abs_log_effect`, `hazard_ratio` and `status`.
+
+Each analysis also has:
+
+- **`status`**: the analysis status, or `"not requested"` if the trial didn't ask for it
+- **`data`**: the analysis record and its model outputs, as stored in the report
+
+`result.summary.data` lists every analysis with its status and issues.
+
+## Charts
+
+Charts need the `verdict` extra:
+
+```bash
+pip install "pysynthbio[verdict]"
+```
+
+```python
+result.efficacy.plot()
+result.safety.plot()                                  # optional: comparison_id=...
+result.biology.plot()                                 # optional: contrast=..., tissue_id=...
+```
+
+Each `plot()` draws a matplotlib chart from the saved model outputs. Without the extra, `plot()` raises an `ImportError` that names it. In a notebook, displaying `result.efficacy` (or `safety`, `biology`) on its own shows the table and, when matplotlib is installed, the chart.
+
+## Saving and loading
+
+```python
+result.save_json("hcc_trial_report.json")     # the complete report; no API call
+
+from pysynthbio import load_trial_result
+
+saved = load_trial_result("hcc_trial_report.json")   # offline
+saved.efficacy.table
+```
+
+`load_trial_result(path, *, api_base_url="https://verdict.synthesize.bio")` reads a saved report without contacting the API. `api_base_url` only sets the web link shown with the result. It raises `ValueError` if the file is not a VERDICT trial report (for example, a single model result or a trial input file).
+
+Not to be confused with `load_trial(path)`, which reads a trial *input* file for [`client.run_trial()`](/pysynthbio/verdict/client#running-trials).
+
+## Raw data and provenance
+
+| Attribute | Meaning |
+|---|---|
+| `raw` | The complete report as a dictionary |
+| `run_id` | The VERDICT run ID |
+| `ui_url` | Link to the report in the VERDICT web app |
+| `source` | Where the result came from, for example retrieved from the API or a saved report |
+| `provenance` | The local `pysynthbio` version, and the deployment's execution details when the result came from `run_trial()` |
+
+## Comparing variants
+
+`TrialSet.run()` returns a `TrialSetResult` with one `TrialResult` per variant. Its `table` puts each variant's headline numbers side by side, and `results[label]` (or `set_result[label]`) gives a single variant's `TrialResult`. See [Variations](/pysynthbio/verdict/trial-design#variations).

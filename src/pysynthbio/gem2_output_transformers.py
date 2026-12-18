@@ -23,6 +23,26 @@ _MEMBER = re.compile(
 
 
 def transform_gem2_metadata(content: dict) -> dict:
+    """Format a GEM-2 ``predict-metadata`` response.
+
+    Parameters
+    ----------
+    content : dict
+        The API response, with one ``outputs`` row per sample.
+
+    Returns
+    -------
+    dict
+        ``metadata``, ``latents`` and ``classifier_probs`` DataFrames (one row
+        per sample), and an empty ``expression`` DataFrame with the same rows,
+        since metadata prediction makes no counts.
+
+    Raises
+    ------
+    KeyError
+        If ``outputs`` or a row's ``predicted_metadata``, ``latents`` or
+        ``classifier_probabilities`` is missing.
+    """
     outputs = content["outputs"]
     return {
         "metadata": pd.DataFrame([row["predicted_metadata"] for row in outputs]),
@@ -36,6 +56,29 @@ def transform_gem2_metadata(content: dict) -> dict:
 
 
 def transform_gem2_expression(content: dict) -> dict:
+    """Format a GEM-2 expression response (baseline or reference-conditioning).
+
+    Rows with missing or null ``metadata`` or ``latents`` keep their position as
+    empty records, then the standard expression transformer is applied.
+
+    Parameters
+    ----------
+    content : dict
+        The API response, with one ``outputs`` row per sample.
+
+    Returns
+    -------
+    dict
+        ``metadata``, ``expression`` and ``latents`` DataFrames, as
+        :func:`transform_standard_model_output` returns.
+
+    Raises
+    ------
+    KeyError
+        If ``outputs`` is missing.
+    ValueError
+        If the response reports an error or has an unexpected structure.
+    """
     # Preserve positions for absent/null metadata or optional embedding rows.
     rows = [
         {
@@ -49,6 +92,26 @@ def transform_gem2_expression(content: dict) -> dict:
 
 
 def transform_gem2_autoencode(content: dict) -> dict:
+    """Format a GEM-2 ``autoencode`` response.
+
+    Parameters
+    ----------
+    content : dict
+        The API response, with one ``outputs`` row per sample.
+
+    Returns
+    -------
+    dict
+        The :func:`transform_gem2_expression` result plus a ``provenance``
+        DataFrame of each row's ``model_release_id`` and ``vae_run_id``.
+
+    Raises
+    ------
+    KeyError
+        If ``outputs``, ``model_release_id`` or ``vae_run_id`` is missing.
+    ValueError
+        As for :func:`transform_gem2_expression`.
+    """
     result = transform_gem2_expression(content)
     result["provenance"] = pd.DataFrame(
         [
@@ -60,6 +123,23 @@ def transform_gem2_autoencode(content: dict) -> dict:
 
 
 def gem2_output_transformer(model_id: str, query: dict) -> Callable | None:
+    """Pick the transformer for a hosted GEM-2 model, or None if it isn't one.
+
+    Parameters
+    ----------
+    model_id : str
+        The model slug, e.g. ``"gem-2"``, ``"gem-2-bulk_predict-metadata"`` or a
+        reference-conditioning ensemble member.
+    query : dict
+        The query; for plain ``"gem-2"`` its ``operation`` picks the transformer.
+
+    Returns
+    -------
+    callable or None
+        The function that formats this model's responses, or None when the model
+        is not a hosted GEM-2 model or its operation is unknown.
+    """
+    operation: str | None
     match = _ALIAS.fullmatch(model_id)
     if model_id == "gem-2":
         operation = query.get("operation")
@@ -69,9 +149,10 @@ def gem2_output_transformer(model_id: str, query: dict) -> Callable | None:
         operation = "predict-expression-from-reference"
     else:
         return None
-    return {
+    transformers: dict[str | None, Callable] = {
         "predict-expression": transform_gem2_expression,
         "predict-expression-from-reference": transform_gem2_expression,
         "predict-metadata": transform_gem2_metadata,
         "autoencode": transform_gem2_autoencode,
-    }.get(operation)
+    }
+    return transformers.get(operation)

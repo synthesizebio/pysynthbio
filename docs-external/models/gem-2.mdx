@@ -1,0 +1,85 @@
+---
+title: "Hosted GEM-2"
+description: "Call GEM-2 operations through predict_query and read each operation's results."
+---
+
+## Overview
+
+GEM-2 runs on the same hosted path as the GEM-1 models: build a query, call `predict_query()`, and get pandas DataFrames back. Use `model_id="gem-2"` and choose what the model does with the query's `operation` field.
+
+<Note>
+  GEM-2 access depends on your account. The server checks that the release you call supports the requested operation and modality. Check what you can use with `list_models()`, and contact [support@synthesize.bio](mailto:support@synthesize.bio) if you have questions.
+</Note>
+
+## Operations
+
+| `operation` | What it does |
+|---|---|
+| `predict-expression` | Generate expression from metadata (like the [baseline models](/pysynthbio/models/baseline)) |
+| `predict-expression-from-reference` | Generate expression conditioned on a reference sample (like [reference conditioning](/pysynthbio/models/reference-conditioning)) |
+| `predict-metadata` | Predict metadata from observed expression (like [metadata prediction](/pysynthbio/models/metadata-prediction)) |
+| `autoencode` | Reconstruct expression from observed counts |
+
+## Example: predicting expression
+
+```python
+import pysynthbio
+
+query = {
+    "operation": "predict-expression",
+    "inputs": {
+        "modality": "bulk",
+        "items": [{
+            "metadata": {
+                "sample_type": "primary tissue",
+                "library_layout": "PAIRED",
+                "library_selection": "cDNA",
+                "tissue": "liver",
+                "bioactive_entity_perturbations": [{"smiles": "CCO"}],
+                "gene_perturbations": [],
+                "infection_perturbations": [],
+            },
+            "num_samples": 1,
+            "output_total": {"type": "custom", "value": 8478},
+        }],
+    },
+    "options": {"seed": 42, "sampling_strategy": "mean estimation"},
+}
+result = pysynthbio.predict_query(query, model_id="gem-2")
+
+expression = result["expression"]
+metadata = result["metadata"]
+latents = result["latents"]
+```
+
+## Molecule perturbations
+
+Describe each molecule in `bioactive_entity_perturbations` with exactly one of:
+
+- **`entity`**: a supported name, looked up by the server
+- **`entity_ontology_id`**: a ChEMBL ID, for example `{"entity_ontology_id": "CHEMBL3261331"}`
+- **`smiles`**: a SMILES structure, for example `{"smiles": "CCO"}`
+
+SMILES and direct ChEMBL IDs need a release with molecule support enabled.
+
+## Pinning a release
+
+To test a candidate release, pin it with the optional request field `release`.
+
+## Working with results
+
+Each operation returns a dictionary of DataFrames:
+
+| Operation | Keys | Notes |
+|---|---|---|
+| `predict-expression`, `predict-expression-from-reference` | `expression`, `metadata`, `latents` | One row per generated sample |
+| `predict-metadata` | `metadata`, `classifier_probs`, `latents`, `expression` | `metadata` holds the predictions and `latents` has an `encoded` column. `expression` has one row per result and no columns, because this operation doesn't generate counts. |
+| `autoencode` | `expression`, `metadata`, `latents`, `provenance` | `expression` holds the reconstructed counts. `provenance` gives each row's `model_release_id` and `vae_run_id`. `latents` has no columns. |
+
+The older GEM-2 model names (for example `gem-2-bulk_baseline` or `gem-2-sc_predict-metadata`) return the same formats as the matching operation.
+
+Pass `raw_response=True` to get the server's original response unchanged instead of DataFrames:
+
+```python
+raw = pysynthbio.predict_query(query, model_id="gem-2", raw_response=True)
+```

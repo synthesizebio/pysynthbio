@@ -380,5 +380,65 @@ class TestApiWithAuthentication(unittest.TestCase):
         self.assertEqual(list(results_multiple["expression"].iloc[2]), [50, 60])
 
 
+class TestKeyringUnavailable(unittest.TestCase):
+    """Keyring helpers warn (and don't crash) when keyring can't be imported."""
+
+    def setUp(self):
+        self.original_api_key = os.environ.pop("SYNTHESIZE_API_KEY", None)
+
+    def tearDown(self):
+        os.environ.pop("SYNTHESIZE_API_KEY", None)
+        if self.original_api_key is not None:
+            os.environ["SYNTHESIZE_API_KEY"] = self.original_api_key
+
+    @patch("pysynthbio.key_handlers.KEYRING_AVAILABLE", False)
+    def test_load_from_keyring_warns_and_returns_false(self):
+        from pysynthbio.key_handlers import load_synthesize_token_from_keyring
+
+        with self.assertWarnsRegex(UserWarning, "pip install --upgrade keyring"):
+            self.assertFalse(load_synthesize_token_from_keyring())
+
+    @patch("pysynthbio.key_handlers.KEYRING_AVAILABLE", False)
+    def test_clear_with_keyring_warns(self):
+        from pysynthbio.key_handlers import clear_synthesize_token
+
+        with self.assertWarnsRegex(UserWarning, "pip install --upgrade keyring"):
+            self.assertTrue(clear_synthesize_token(remove_from_keyring=True))
+
+    @patch("builtins.print")
+    def test_clear_session_only_prints_no_install_hint(self, mock_print):
+        from pysynthbio.key_handlers import clear_synthesize_token
+
+        os.environ["SYNTHESIZE_API_KEY"] = "test-token"
+        clear_synthesize_token()
+
+        printed = " ".join(str(c.args[0]) for c in mock_print.call_args_list)
+        self.assertNotIn("install", printed)
+        self.assertNotIn("SYNTHESIZE_API_KEY", os.environ)
+
+
+class TestKeyringBackendFailure(unittest.TestCase):
+    """A keyring that imports but fails is reported as a warning, not a print."""
+
+    def setUp(self):
+        self.original_api_key = os.environ.pop("SYNTHESIZE_API_KEY", None)
+
+    def tearDown(self):
+        os.environ.pop("SYNTHESIZE_API_KEY", None)
+        if self.original_api_key is not None:
+            os.environ["SYNTHESIZE_API_KEY"] = self.original_api_key
+
+    @patch("pysynthbio.key_handlers.KEYRING_AVAILABLE", True)
+    @patch(
+        "pysynthbio.key_handlers.keyring.delete_password",
+        side_effect=RuntimeError("keyring is locked"),
+    )
+    def test_clear_warns_when_keyring_fails(self, _delete):
+        from pysynthbio.key_handlers import clear_synthesize_token
+
+        with self.assertWarnsRegex(UserWarning, "keyring is locked"):
+            self.assertTrue(clear_synthesize_token(remove_from_keyring=True))
+
+
 if __name__ == "__main__":
     unittest.main()

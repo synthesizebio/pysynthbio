@@ -1,29 +1,51 @@
 """VERDICT's versioned JSON API, independent of legacy Platform defaults."""
 
+from __future__ import annotations
+
 import math
 import os
 import re
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlparse
 from uuid import uuid4
 
 import requests
 
+if TYPE_CHECKING:
+    from .trial_design import Trial
+    from .trials import TrialResult
+
 
 class VerdictAPIError(RuntimeError):
-    """HTTP failure with the server's structured validation details preserved."""
+    """HTTP failure with the server's structured validation details preserved.
 
-    def __init__(self, status_code, details):
+    Parameters
+    ----------
+    status_code : int
+        The HTTP status (200 for an error reported in a successful response).
+    details : Any
+        The server's JSON error body, or ``{"error": "non_json_response",
+        "body": ...}`` when the response was not JSON.
+    """
+
+    def __init__(self, status_code: int, details: Any):
         self.status_code = status_code
         self.details = details
         super().__init__(f"VERDICT HTTP {status_code}: {details}")
 
 
 class TrialTimeoutError(TimeoutError):
-    """An existing trial is still running; resume with wait_for_trial(run_id)."""
+    """An existing trial is still running; resume with wait_for_trial(run_id).
 
-    def __init__(self, run_id):
+    Parameters
+    ----------
+    run_id : str
+        The run that is still going.
+    """
+
+    def __init__(self, run_id: str):
         self.run_id = run_id
         super().__init__(
             f"Trial {run_id} is still running; use wait_for_trial({run_id!r})"
@@ -31,9 +53,17 @@ class TrialTimeoutError(TimeoutError):
 
 
 class TrialRunError(RuntimeError):
-    """A terminal trial has no report. The run ID and server state are retained."""
+    """A terminal trial has no report. The run ID and server state are retained.
 
-    def __init__(self, run_id, status):
+    Parameters
+    ----------
+    run_id : str
+        The finished run.
+    status : dict
+        The run's final status from the server.
+    """
+
+    def __init__(self, run_id: str, status: dict[str, Any]):
         self.run_id, self.status = run_id, status
         super().__init__(
             f"Trial {run_id} has no report: {status.get('status')} / "
@@ -46,9 +76,31 @@ class VerdictClient:
 
     Create a key at https://verdict.synthesize.bio/app/api-keys. Supply it here or
     through VERDICT_API_KEY. Existing Platform functions keep their defaults.
+
+    Parameters
+    ----------
+    api_key : str, optional
+        A VERDICT API key. Defaults to the ``VERDICT_API_KEY`` environment
+        variable.
+    api_base_url : str, optional
+        The VERDICT origin. Defaults to ``VERDICT_API_BASE_URL``, else
+        ``https://verdict.synthesize.bio``.
+    timeout : float, optional
+        Default request timeout in seconds. Defaults to 60.
+
+    Raises
+    ------
+    ValueError
+        If no API key is available, or ``api_base_url`` is not an HTTPS origin
+        without credentials, query or fragment.
     """
 
-    def __init__(self, api_key=None, api_base_url=None, timeout=60):
+    def __init__(
+        self,
+        api_key: str | None = None,
+        api_base_url: str | None = None,
+        timeout: float = 60,
+    ):
         self.api_key = api_key or os.environ.get("VERDICT_API_KEY")
         if not self.api_key:
             raise ValueError("Set VERDICT_API_KEY or supply a VERDICT API key")
@@ -71,15 +123,16 @@ class VerdictClient:
 
     def _request(
         self,
-        method,
-        path,
-        body=None,
-        idempotency_key=None,
+        method: str,
+        path: str,
+        body: Any = None,
+        idempotency_key: str | None = None,
         *,
-        form=None,
-        files=None,
-        timeout=None,
-    ):
+        form: Any = None,
+        files: Any = None,
+        timeout: float | None = None,
+    ) -> Any:
+        """Call ``/api/v1/<path>`` and return its JSON; raise VerdictAPIError."""
         headers = {"Authorization": f"Bearer {self.api_key}"}
         if idempotency_key is not None:
             headers["Idempotency-Key"] = idempotency_key
@@ -108,7 +161,8 @@ class VerdictClient:
         return result
 
     @staticmethod
-    def _submission_key(value):
+    def _submission_key(value: str | None) -> str:
+        """Validate a model/workflow idempotency key, or make a random one."""
         if value is None:
             return str(uuid4())
         if not isinstance(value, str) or not value.strip() or len(value) > 180:
@@ -117,13 +171,45 @@ class VerdictClient:
             )
         return value
 
-    def import_trial(self, *, nct_id=None, document=None, timeout=210):
+    def import_trial(
+        self,
+        *,
+        nct_id: str | None = None,
+        document: str | Path | None = None,
+        timeout: float = 210,
+    ) -> dict[str, Any]:
         """Import a reviewable trial draft; never submit an analysis.
 
         Supply exactly one NCT ID or local PDF/DOCX/TXT path (up to 5 MiB).
         Returns draft and metadata, including evidence and fields needing review.
         Extraction errors, including streamed HTTP-200 errors, raise VerdictAPIError.
         A retry performs a fresh extraction; imports have no saved run/idempotency key.
+
+        Parameters
+        ----------
+        nct_id : str, optional
+            A ClinicalTrials.gov ID, such as ``"NCT02993523"``.
+        document : str or pathlib.Path, optional
+            A local PDF, DOCX or TXT file of up to 5 MiB.
+        timeout : float, optional
+            Request timeout in seconds. Defaults to 210.
+
+        Returns
+        -------
+        dict
+            The import result, with ``draft`` and ``metadata``. Pass it to
+            :meth:`Trial.from_import`.
+
+        Raises
+        ------
+        ValueError
+            If not exactly one of ``nct_id`` and ``document`` is given, either
+            is invalid, the file type or size is not allowed, or ``timeout`` is
+            not a positive finite number.
+        OSError
+            If ``document`` cannot be read.
+        VerdictAPIError
+            If the request fails or the extraction reports an error.
         """
         if (nct_id is None) == (document is None):
             raise ValueError("Supply exactly one of nct_id or document")
@@ -166,7 +252,8 @@ class VerdictClient:
     _DESIGN_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$")
 
     @classmethod
-    def _design_key(cls, value):
+    def _design_key(cls, value: str | None) -> str:
+        """Validate a trial-design idempotency key, or make a random one."""
         if value is None:
             return str(uuid4())
         if not isinstance(value, str) or not cls._DESIGN_KEY.match(value):
@@ -177,21 +264,67 @@ class VerdictClient:
             )
         return value
 
-    def trial_catalog(self):
-        """Endpoint families and release evidence for trial designs (no inference)."""
+    def trial_catalog(self) -> Any:
+        """Endpoint families and release evidence for trial designs (no inference).
+
+        Returns
+        -------
+        Any
+            The catalog JSON.
+
+        Raises
+        ------
+        VerdictAPIError
+            If the request fails.
+        """
         return self._request("GET", "trial-designs/catalog")
 
-    def trial_schema(self):
-        """The trial-design request schema as OpenAPI 3.1 (field types and enums)."""
+    def trial_schema(self) -> Any:
+        """The trial-design request schema as OpenAPI 3.1 (field types and enums).
+
+        Returns
+        -------
+        Any
+            The OpenAPI document.
+
+        Raises
+        ------
+        VerdictAPIError
+            If the request fails.
+        """
         return self._request("GET", "trial-designs/openapi.json")
 
-    def prepare_trial_design(self, design, idempotency_key=None):
+    def prepare_trial_design(
+        self,
+        design: dict[str, Any] | Trial,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
         """Resolve names and check every analysis for a design dict. Runs nothing.
 
         Accepts a dict or a :class:`~pysynthbio.Trial`. Returns issues, resolved and
         unresolved entities, assumptions, per-analysis availability and the
         ``reviewFingerprint`` needed by :meth:`run_trial_design`. Use the same key
         for preparation and execution.
+
+        Parameters
+        ----------
+        design : dict or Trial
+            A ``verdict.clinical-design/v1`` design.
+        idempotency_key : str, optional
+            Letters, digits, ``_.:-``, at most 200 characters, starting with a
+            letter or digit. Defaults to a new random key.
+
+        Returns
+        -------
+        dict
+            The review response.
+
+        Raises
+        ------
+        ValueError
+            If ``idempotency_key`` is malformed.
+        VerdictAPIError
+            If the request fails.
         """
         design = design.to_dict() if hasattr(design, "to_dict") else design
         return self._request(
@@ -200,12 +333,39 @@ class VerdictClient:
             {"idempotencyKey": self._design_key(idempotency_key), "design": design},
         )
 
-    def run_trial_design(self, design, review_fingerprint, *, idempotency_key):
+    def run_trial_design(
+        self,
+        design: dict[str, Any] | Trial,
+        review_fingerprint: str | None,
+        *,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
         """Execute a reviewed design; returns the run receipt (``id``, ``status``).
 
         Send the same design and key used for :meth:`prepare_trial_design`, with its
         fingerprint. A changed design needs a new review (409); requesting an
         unavailable analysis is refused (422). Reuse the key to recover a run.
+
+        Parameters
+        ----------
+        design : dict or Trial
+            The reviewed design.
+        review_fingerprint : str
+            ``reviewFingerprint`` from :meth:`prepare_trial_design`.
+        idempotency_key : str
+            The key used for :meth:`prepare_trial_design`.
+
+        Returns
+        -------
+        dict
+            The run receipt, with ``id`` and ``status``.
+
+        Raises
+        ------
+        ValueError
+            If ``idempotency_key`` is None or malformed.
+        VerdictAPIError
+            If the request fails, e.g. 409 for a changed design.
         """
         design = design.to_dict() if hasattr(design, "to_dict") else design
         if idempotency_key is None:
@@ -220,18 +380,82 @@ class VerdictClient:
             },
         )
 
-    def models(self):
-        """Discover models, operations, input schemas, releases and limits."""
+    def models(self) -> Any:
+        """Discover models, operations, input schemas, releases and limits.
+
+        Returns
+        -------
+        Any
+            The models JSON.
+
+        Raises
+        ------
+        VerdictAPIError
+            If the request fails.
+        """
         return self._request("GET", "models")
 
-    def example(self, model, operation=None):
+    def example(self, model: str, operation: str | None = None) -> Any:
+        """An example input for a model (and optionally one operation).
+
+        Parameters
+        ----------
+        model : str
+            The model ID.
+        operation : str, optional
+            The operation to get an example for.
+
+        Returns
+        -------
+        Any
+            The example query JSON.
+
+        Raises
+        ------
+        VerdictAPIError
+            If the request fails.
+        """
         path = f"models/{quote(model, safe='')}/example-query"
         if operation:
             path += f"?operation={quote(operation, safe='')}"
         return self._request("GET", path)
 
-    def predict(self, model, operation, input, *, release=None, idempotency_key=None):
-        """Submit a model call; reuse the key after uncertain transport errors."""
+    def predict(
+        self,
+        model: str,
+        operation: str,
+        input: Any,
+        *,
+        release: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Submit a model call; reuse the key after uncertain transport errors.
+
+        Parameters
+        ----------
+        model : str
+            The model ID.
+        operation : str
+            The model operation.
+        input : Any
+            The operation's input, as JSON-serializable data.
+        release : str, optional
+            A specific model release. Defaults to the server's choice.
+        idempotency_key : str, optional
+            Nonblank, at most 180 characters. Defaults to a new random key.
+
+        Returns
+        -------
+        Any
+            The submission response JSON.
+
+        Raises
+        ------
+        ValueError
+            If ``idempotency_key`` is invalid.
+        VerdictAPIError
+            If the request fails.
+        """
         body = {"operation": operation, "input": input}
         if release is not None:
             body["release"] = release
@@ -242,17 +466,85 @@ class VerdictClient:
             idempotency_key=self._submission_key(idempotency_key),
         )
 
-    def run(self, run_id):
+    def run(self, run_id: str) -> dict[str, Any]:
+        """The current status of a run.
+
+        Parameters
+        ----------
+        run_id : str
+            The run ID.
+
+        Returns
+        -------
+        dict
+            The run, including ``status``.
+
+        Raises
+        ------
+        VerdictAPIError
+            If the request fails.
+        """
         return self._request("GET", f"runs/{quote(run_id, safe='')}")
 
-    def result(self, run_id):
-        """Retrieve saved scientific results without running inference again."""
+    def result(self, run_id: str) -> Any:
+        """Retrieve saved scientific results without running inference again.
+
+        Parameters
+        ----------
+        run_id : str
+            The run ID.
+
+        Returns
+        -------
+        Any
+            The saved result JSON.
+
+        Raises
+        ------
+        VerdictAPIError
+            If the request fails.
+        """
         return self._request("GET", f"runs/{quote(run_id, safe='')}/result")
 
-    def workflows(self):
+    def workflows(self) -> dict[str, Any]:
+        """Available workflows and the deployment's execution mode.
+
+        Returns
+        -------
+        dict
+            The workflows JSON, including ``execution``.
+
+        Raises
+        ------
+        VerdictAPIError
+            If the request fails.
+        """
         return self._request("GET", "workflows")
 
-    def submit_workflow(self, input, *, idempotency_key=None):
+    def submit_workflow(
+        self, input: Any, *, idempotency_key: str | None = None
+    ) -> dict[str, Any]:
+        """Submit a workflow (such as a trial input) without waiting.
+
+        Parameters
+        ----------
+        input : Any
+            The workflow input, as JSON-serializable data.
+        idempotency_key : str, optional
+            Nonblank, at most 180 characters. Defaults to a new random key.
+
+        Returns
+        -------
+        dict
+            The submission receipt, including ``id``.
+
+        Raises
+        ------
+        ValueError
+            If ``idempotency_key`` is invalid.
+        VerdictAPIError
+            If the request fails.
+        """
         return self._request(
             "POST",
             "workflows",
@@ -262,8 +554,34 @@ class VerdictClient:
             },
         )
 
-    def wait(self, run_id, *, timeout=1800, interval=5):
-        """Poll an existing run; timeouts retain its ID for later resumption."""
+    def wait(
+        self, run_id: str, *, timeout: float = 1800, interval: float = 5
+    ) -> dict[str, Any]:
+        """Poll an existing run; timeouts retain its ID for later resumption.
+
+        Parameters
+        ----------
+        run_id : str
+            The run ID.
+        timeout : float, optional
+            Seconds to wait. Defaults to 1800.
+        interval : float, optional
+            Seconds between status checks. Defaults to 5.
+
+        Returns
+        -------
+        dict
+            The run, once it is no longer queued or running.
+
+        Raises
+        ------
+        ValueError
+            If ``timeout`` or ``interval`` is not positive.
+        TimeoutError
+            If the run is still going after ``timeout``.
+        VerdictAPIError
+            If a request fails.
+        """
         if timeout <= 0 or interval <= 0:
             raise ValueError("timeout and interval must be positive")
         deadline = time.monotonic() + timeout
@@ -278,7 +596,8 @@ class VerdictClient:
         raise TimeoutError(f"VERDICT run {run_id} is still running; resume polling")
 
     @staticmethod
-    def _trial_polling_options(timeout, poll_interval):
+    def _trial_polling_options(timeout: float, poll_interval: float) -> None:
+        """Raise ValueError unless both values are finite and positive."""
         if (
             not math.isfinite(timeout)
             or timeout <= 0
@@ -287,7 +606,14 @@ class VerdictClient:
         ):
             raise ValueError("timeout and poll_interval must be finite and positive")
 
-    def run_trial(self, trial_input, *, idempotency_key, timeout=3600, poll_interval=5):
+    def run_trial(
+        self,
+        trial_input: dict[str, Any],
+        *,
+        idempotency_key: str,
+        timeout: float = 3600,
+        poll_interval: float = 5,
+    ) -> TrialResult:
         """Submit a live trial and wait for a TrialResult.
 
         Reuse idempotency_key for retries of the same input, including after a
@@ -295,6 +621,37 @@ class VerdictClient:
         inference. No local cache or automatic filesystem writes are involved.
         A TrialTimeoutError retains run_id for wait_for_trial. HTTP errors remain
         VerdictAPIError; failed runs without reports raise TrialRunError.
+
+        Parameters
+        ----------
+        trial_input : dict
+            A workflow input, such as :func:`load_trial` returns.
+        idempotency_key : str
+            Nonblank, at most 180 characters. Required.
+        timeout : float, optional
+            Seconds to wait. Defaults to 3600.
+        poll_interval : float, optional
+            Seconds between status checks. Defaults to 5.
+
+        Returns
+        -------
+        TrialResult
+            The validated report.
+
+        Raises
+        ------
+        ValueError
+            If ``idempotency_key`` is missing or invalid, ``timeout`` or
+            ``poll_interval`` is not finite and positive, or the report does not
+            match the run and input.
+        RuntimeError
+            If the deployment is not in live mode (nothing is submitted).
+        VerdictAPIError
+            If a request fails.
+        TrialTimeoutError
+            If the run is still going after ``timeout``.
+        TrialRunError
+            If the run ends without a report.
         """
         from .trials import _validate_report
 
@@ -313,8 +670,37 @@ class VerdictClient:
         result.provenance["execution"] = execution
         return result
 
-    def wait_for_trial(self, run_id, *, timeout=3600, poll_interval=5):
-        """Wait for an existing trial and return its report; never submit inference."""
+    def wait_for_trial(
+        self, run_id: str, *, timeout: float = 3600, poll_interval: float = 5
+    ) -> TrialResult:
+        """Wait for an existing trial and return its report; never submit inference.
+
+        Parameters
+        ----------
+        run_id : str
+            The run ID.
+        timeout : float, optional
+            Seconds to wait. Defaults to 3600.
+        poll_interval : float, optional
+            Seconds between status checks. Defaults to 5.
+
+        Returns
+        -------
+        TrialResult
+            The report.
+
+        Raises
+        ------
+        ValueError
+            If ``timeout`` or ``poll_interval`` is not finite and positive, or
+            the report is not a valid trial report for this run.
+        TrialTimeoutError
+            If the run is still going after ``timeout``.
+        TrialRunError
+            If the run ends without a report.
+        VerdictAPIError
+            If a request fails.
+        """
         self._trial_polling_options(timeout, poll_interval)
         try:
             status = self.wait(run_id, timeout=timeout, interval=poll_interval)
@@ -324,8 +710,26 @@ class VerdictClient:
             raise TrialRunError(run_id, status)
         return self.get_trial_result(run_id)
 
-    def get_trial_result(self, run_id):
-        """Fetch a completed TrialResult once. No submission or polling."""
+    def get_trial_result(self, run_id: str) -> TrialResult:
+        """Fetch a completed TrialResult once. No submission or polling.
+
+        Parameters
+        ----------
+        run_id : str
+            The run ID.
+
+        Returns
+        -------
+        TrialResult
+            The report.
+
+        Raises
+        ------
+        ValueError
+            If the response is not a valid trial report for this run.
+        VerdictAPIError
+            If the request fails.
+        """
         from .trials import TrialResult, _validate_report
 
         report = self.result(run_id)
