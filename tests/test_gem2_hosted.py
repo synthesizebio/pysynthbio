@@ -59,13 +59,14 @@ def test_ordinary_gem2_client_dispatch(operation, suffix, canonical, modality):
         else {"inputs": []}
     )
     module = "pysynthbio.call_model_api"
-    with patch(module + ".has_synthesize_token", return_value=True), patch(
-        module + "._start_model_query", return_value="id"
-    ) as start, patch(
-        module + "._poll_model_query",
-        return_value=("ready", {"downloadUrl": "https://example.com/result"}),
-    ), patch(
-        module + ".get_json", return_value=content
+    with (
+        patch(module + ".has_synthesize_token", return_value=True),
+        patch(module + "._start_model_query", return_value="id") as start,
+        patch(
+            module + "._poll_model_query",
+            return_value=("ready", {"downloadUrl": "https://example.com/result"}),
+        ),
+        patch(module + ".get_json", return_value=content),
     ):
         result = predict_query(query, model_id=model, auto_authenticate=False)
     assert start.call_args.kwargs["query"]["source"] == "pysynthbio"
