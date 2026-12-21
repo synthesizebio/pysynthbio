@@ -163,6 +163,24 @@ Can't store password on keychain: (-25244, 'Unknown Error')
 
 Your IDE or terminal does not have access to Keychain. Open **System Preferences -> Security & Privacy -> Privacy -> Full Disk Access** and add the terminal or IDE you're working from.
 
+## API errors
+
+Every failed GEM request raises `pysynthbio.SynthesizeAPIError` or one of its
+subclasses: `AuthenticationError` (401/403), `NotFoundError` (404) and
+`ValidationError` (400/422). Each carries the HTTP status and the text the
+server returned, so you can see exactly what went wrong:
+
+```python
+try:
+    result = pysynthbio.predict_query(query, model_id="gem-1-bulk")
+except pysynthbio.SynthesizeAPIError as error:
+    print(error.status_code)     # HTTP status, or None for a network error
+    print(error.response_body)   # response text, or None for a network error
+```
+
+If no API key is set, requests raise `KeyError` telling you to set the
+`SYNTHESIZE_API_KEY` environment variable or call `set_synthesize_token()`.
+
 ## Request validation errors
 
 For hosted HTTP 400/422 responses, `predict_query()` raises `pysynthbio.ValidationError`.

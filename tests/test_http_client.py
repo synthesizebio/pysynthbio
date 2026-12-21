@@ -6,16 +6,25 @@ import os
 import unittest
 from unittest.mock import MagicMock, patch
 
+import pytest
 import requests
 
-from pysynthbio.call_model_api import _clean_error_message
+from pysynthbio.call_model_api import (
+    _clean_error_message,
+    _predict_self_hosted,
+    _start_model_query,
+)
+from pysynthbio.get_example_query import get_example_query
 from pysynthbio.http_client import (
     AuthenticationError,
     NotFoundError,
     SynthesizeAPIError,
     ValidationError,
+    _url_escape,
     api_request,
     get_json,
+    get_self_hosted,
+    open_arrow_stream,
 )
 
 
@@ -270,3 +279,165 @@ class TestExceptionHierarchy(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- response_body on every HTTP error, and model IDs escaped in URL paths ---
+
+
+def _http_error_response(status, text):
+    response = MagicMock()
+    response.status_code = status
+    response.text = text
+    response.raise_for_status.side_effect = requests.exceptions.HTTPError(
+        response=response
+    )
+    return response
+
+
+@pytest.mark.parametrize(
+    "status, error_class",
+    [
+        (401, AuthenticationError),
+        (403, AuthenticationError),
+        (404, NotFoundError),
+        (400, ValidationError),
+        (422, ValidationError),
+        (500, SynthesizeAPIError),
+    ],
+)
+def test_api_request_error_keeps_response_body(monkeypatch, status, error_class):
+    monkeypatch.setenv("SYNTHESIZE_API_KEY", "test-token")
+    body = '{"error": "server said no"}'
+    with patch(
+        "pysynthbio.http_client.requests.request",
+        return_value=_http_error_response(status, body),
+    ):
+        with pytest.raises(error_class) as excinfo:
+            api_request("GET", "/api/models")
+
+    assert excinfo.value.status_code == status
+    assert excinfo.value.response_body == body
+
+
+def test_network_error_has_no_response_body(monkeypatch):
+    monkeypatch.setenv("SYNTHESIZE_API_KEY", "test-token")
+    with patch(
+        "pysynthbio.http_client.requests.request",
+        side_effect=requests.exceptions.ConnectionError("down"),
+    ):
+        with pytest.raises(SynthesizeAPIError) as excinfo:
+            api_request("GET", "/api/models")
+
+    assert excinfo.value.status_code is None
+    assert excinfo.value.response_body is None
+
+
+def test_get_json_error_keeps_response_body():
+    with patch(
+        "pysynthbio.http_client.requests.get",
+        return_value=_http_error_response(403, "Access Denied"),
+    ):
+        with pytest.raises(SynthesizeAPIError) as excinfo:
+            get_json("https://example.com/data.json")
+
+    assert excinfo.value.response_body == "Access Denied"
+
+
+@pytest.mark.parametrize(
+    "status, error_class",
+    [(401, AuthenticationError), (404, NotFoundError), (500, SynthesizeAPIError)],
+)
+def test_get_self_hosted_error_keeps_response_body(monkeypatch, status, error_class):
+    monkeypatch.delenv("SYNTHESIZE_API_KEY", raising=False)
+    with patch(
+        "pysynthbio.http_client.requests.get",
+        return_value=_http_error_response(status, "box says no"),
+    ):
+        with pytest.raises(error_class) as excinfo:
+            get_self_hosted("/api/models", api_base_url="http://box:8080")
+
+    assert excinfo.value.status_code == status
+    assert excinfo.value.response_body == "box says no"
+
+
+@pytest.mark.parametrize(
+    "status, error_class",
+    [
+        (403, AuthenticationError),
+        (404, NotFoundError),
+        (422, ValidationError),
+        (503, SynthesizeAPIError),
+    ],
+)
+def test_open_arrow_stream_error_keeps_response_body(monkeypatch, status, error_class):
+    monkeypatch.delenv("SYNTHESIZE_API_KEY", raising=False)
+    with patch(
+        "pysynthbio.http_client.requests.post",
+        return_value=_http_error_response(status, "stream says no"),
+    ):
+        with pytest.raises(error_class) as excinfo:
+            open_arrow_stream("/api/models/x/predict", "http://box:8080", json={})
+
+    assert excinfo.value.status_code == status
+    assert excinfo.value.response_body == "stream says no"
+
+
+def test_synthesize_api_error_response_body_defaults_to_none():
+    error = SynthesizeAPIError("boom", status_code=500)
+    assert error.response_body is None
+
+
+def test_url_escape_encodes_reserved_characters():
+    assert _url_escape("gem-1-bulk") == "gem-1-bulk"
+    assert _url_escape("a/b?c#d e") == "a%2Fb%3Fc%23d%20e"
+    assert _url_escape("../admin") == "..%2Fadmin"
+
+
+def test_get_example_query_escapes_model_id():
+    with patch("pysynthbio.get_example_query.api_request") as mock_api_request:
+        mock_api_request.return_value = {}
+        get_example_query("odd/model id", api_base_url="https://example.test")
+
+    mock_api_request.assert_called_once_with(
+        "GET",
+        "/api/models/odd%2Fmodel%20id/example-query",
+        api_base_url="https://example.test",
+    )
+
+
+def test_get_example_query_self_hosted_escapes_model_id(monkeypatch):
+    monkeypatch.delenv("SYNTHESIZE_API_KEY", raising=False)
+    with patch("pysynthbio.get_example_query.get_self_hosted") as mock_get:
+        mock_get.return_value = {}
+        get_example_query("odd/model", api_base_url="http://box:8080", self_hosted=True)
+
+    assert mock_get.call_args.args[0] == "/api/models/odd%2Fmodel/example-query"
+
+
+def test_start_model_query_escapes_model_id():
+    with patch("pysynthbio.call_model_api.api_request") as mock_api_request:
+        mock_api_request.return_value = {"modelQueryId": "q1"}
+        _start_model_query("https://example.test", "odd/model?x", {})
+
+    assert (
+        mock_api_request.call_args.kwargs["endpoint"]
+        == "/api/models/odd%2Fmodel%3Fx/predict"
+    )
+
+
+def test_predict_self_hosted_escapes_model_id():
+    stream = MagicMock()
+    stream.__enter__.return_value.content = b"raw"
+    with patch(
+        "pysynthbio.call_model_api.open_arrow_stream", return_value=stream
+    ) as mock_open:
+        result = _predict_self_hosted(
+            {},
+            "odd/model",
+            "http://box:8080",
+            return_download_url=False,
+            raw_response=True,
+        )
+
+    assert result == b"raw"
+    assert mock_open.call_args.kwargs["endpoint"] == "/api/models/odd%2Fmodel/predict"

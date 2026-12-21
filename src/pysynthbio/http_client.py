@@ -4,6 +4,7 @@ import json as jsonlib
 import os
 import re
 from typing import Any, Optional
+from urllib.parse import quote
 
 import requests
 
@@ -79,12 +80,38 @@ def self_hosted_enabled(explicit: Optional[bool] = None) -> bool:
     return env_flag(SELF_HOSTED_ENV)
 
 
-class SynthesizeAPIError(Exception):
-    """Base exception for Synthesize API errors."""
+def _url_escape(value: str) -> str:
+    """Percent-encode a value for use as one URL path segment.
 
-    def __init__(self, message: str, status_code: Optional[int] = None):
+    Every reserved character, ``/`` included, is escaped, so a model ID can
+    never change which endpoint a request reaches.
+    """
+    return quote(value, safe="")
+
+
+class SynthesizeAPIError(Exception):
+    """Base exception for Synthesize API errors.
+
+    Attributes
+    ----------
+    status_code : int or None
+        HTTP status of the failed response, or None when no response arrived
+        (for example, a network error).
+    response_body : str or None
+        Text of the failed response, so callers can inspect what the server
+        returned. None when no response arrived.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        status_code: Optional[int] = None,
+        *,
+        response_body: Optional[str] = None,
+    ):
         super().__init__(message)
         self.status_code = status_code
+        self.response_body = response_body
 
 
 class AuthenticationError(SynthesizeAPIError):
@@ -110,8 +137,7 @@ class ValidationError(SynthesizeAPIError):
         response_body: Optional[str] = None,
         response_json: Any = None,
     ):
-        super().__init__(message, status_code=status_code)
-        self.response_body = response_body
+        super().__init__(message, status_code=status_code, response_body=response_body)
         self.response_json = response_json
 
 
@@ -222,11 +248,13 @@ def api_request(
                 f"Authentication failed ({status}): {body}. "
                 "Check that your SYNTHESIZE_API_KEY is valid.",
                 status_code=status,
+                response_body=body,
             ) from err
         elif status == 404:
             raise NotFoundError(
                 f"Resource not found: {endpoint}",
                 status_code=status,
+                response_body=body,
             ) from err
         elif status in (400, 422):
             raise _validation_error(status, body) from err
@@ -234,6 +262,7 @@ def api_request(
             raise SynthesizeAPIError(
                 f"API request failed ({status}): {body}",
                 status_code=status,
+                response_body=body,
             ) from err
 
     except requests.exceptions.RequestException as err:
@@ -249,17 +278,24 @@ def _raise_self_hosted_http_error(err: "requests.exceptions.HTTPError", endpoint
             f"Authentication failed ({status}): {body}. "
             "The container has auth enabled; set SYNTHESIZE_API_KEY.",
             status_code=status,
+            response_body=body,
         ) from err
     if status == 404:
         raise NotFoundError(
-            f"Resource not found: {endpoint}", status_code=status
+            f"Resource not found: {endpoint}",
+            status_code=status,
+            response_body=body,
         ) from err
     if status in (400, 422):
         raise ValidationError(
-            f"Invalid request ({status}): {body}", status_code=status
+            f"Invalid request ({status}): {body}",
+            status_code=status,
+            response_body=body,
         ) from err
     raise SynthesizeAPIError(
-        f"Self-hosted request failed ({status}): {body}", status_code=status
+        f"Self-hosted request failed ({status}): {body}",
+        status_code=status,
+        response_body=body,
     ) from err
 
 
@@ -334,13 +370,18 @@ def get_self_hosted(
                 f"Authentication failed ({status}): {body}. "
                 "The container has auth enabled; set SYNTHESIZE_API_KEY.",
                 status_code=status,
+                response_body=body,
             ) from err
         if status == 404:
             raise NotFoundError(
-                f"Resource not found: {endpoint}", status_code=status
+                f"Resource not found: {endpoint}",
+                status_code=status,
+                response_body=body,
             ) from err
         raise SynthesizeAPIError(
-            f"Self-hosted request failed ({status}): {body}", status_code=status
+            f"Self-hosted request failed ({status}): {body}",
+            status_code=status,
+            response_body=body,
         ) from err
     except requests.exceptions.RequestException as err:
         raise SynthesizeAPIError(f"Network error: {err}") from err
@@ -375,9 +416,12 @@ def get_json(url: str, timeout: int = DEFAULT_TIMEOUT) -> Any:
         response.raise_for_status()
         return response.json()
     except requests.exceptions.HTTPError as err:
+        status = err.response.status_code
+        body = err.response.text
         raise SynthesizeAPIError(
-            f"Download failed ({err.response.status_code}): {err.response.text}",
-            status_code=err.response.status_code,
+            f"Download failed ({status}): {body}",
+            status_code=status,
+            response_body=body,
         ) from err
     except requests.exceptions.RequestException as err:
         raise SynthesizeAPIError(f"Network error: {err}") from err

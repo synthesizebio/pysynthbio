@@ -14,6 +14,7 @@ from pysynthbio.http_client import (
     DEFAULT_TIMEOUT,
     SELF_HOSTED_TIMEOUT,
     SynthesizeAPIError,
+    _url_escape,
     api_request,
     get_json,
     open_arrow_stream,
@@ -273,7 +274,7 @@ def _predict_self_hosted(
     query = {**query, "source": "pysynthbio", **kwargs}
 
     with open_arrow_stream(
-        endpoint=f"/api/models/{model_id}/predict",
+        endpoint=f"/api/models/{_url_escape(model_id)}/predict",
         api_base_url=api_base_url,
         json=query,
         timeout=SELF_HOSTED_TIMEOUT,
@@ -291,7 +292,7 @@ def _start_model_query(api_base_url: str, model_id: str, query: dict) -> str:
     """
     content = api_request(
         method="POST",
-        endpoint=f"/api/models/{model_id}/predict",
+        endpoint=f"/api/models/{_url_escape(model_id)}/predict",
         api_base_url=api_base_url,
         json=query,
         timeout=DEFAULT_TIMEOUT,
