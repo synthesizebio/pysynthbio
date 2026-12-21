@@ -111,6 +111,10 @@ class SynthesizeAPIError(Exception):
     response_body : str or None
         Text of the failed response, so callers can inspect what the server
         returned. None when no response arrived.
+    model_query_id : str or None
+        ID of the model query the failed request was about, set on errors
+        raised while polling a prediction's status, so the run can be
+        recovered. None for other requests.
     """
 
     def __init__(
@@ -119,10 +123,12 @@ class SynthesizeAPIError(Exception):
         status_code: Optional[int] = None,
         *,
         response_body: Optional[str] = None,
+        model_query_id: Optional[str] = None,
     ):
         super().__init__(message)
         self.status_code = status_code
         self.response_body = response_body
+        self.model_query_id = model_query_id
 
 
 class AuthenticationError(SynthesizeAPIError):
@@ -147,12 +153,27 @@ class ValidationError(SynthesizeAPIError):
         *,
         response_body: Optional[str] = None,
         response_json: Any = None,
+        model_query_id: Optional[str] = None,
     ):
-        super().__init__(message, status_code=status_code, response_body=response_body)
+        super().__init__(
+            message,
+            status_code=status_code,
+            response_body=response_body,
+            model_query_id=model_query_id,
+        )
         self.response_json = response_json
 
 
-def _validation_error(status: int, body: str) -> ValidationError:
+def _with_query_id(message: str, model_query_id: Optional[str]) -> str:
+    """End an error message with the model query ID, when there is one."""
+    if model_query_id is None:
+        return message
+    return f"{message}\nModel query ID: {model_query_id}"
+
+
+def _validation_error(
+    status: int, body: str, model_query_id: Optional[str] = None
+) -> ValidationError:
     """Render field corrections, retaining the full response for callers."""
     try:
         payload = jsonlib.loads(body)
@@ -180,7 +201,11 @@ def _validation_error(status: int, body: str) -> ValidationError:
         )
         message = "\n".join(lines)
     return ValidationError(
-        message, status_code=status, response_body=body, response_json=payload
+        _with_query_id(message, model_query_id),
+        status_code=status,
+        response_body=body,
+        response_json=payload,
+        model_query_id=model_query_id,
     )
 
 
@@ -190,6 +215,7 @@ def api_request(
     api_base_url: str = API_BASE_URL,
     json: Optional[dict] = None,
     timeout: int = DEFAULT_TIMEOUT,
+    model_query_id: Optional[str] = None,
 ) -> Any:
     """
     Make an authenticated request to the Synthesize API.
@@ -206,6 +232,11 @@ def api_request(
         JSON body to send with the request.
     timeout : int, optional
         Request timeout in seconds. Defaults to 30.
+    model_query_id : str, optional
+        ID of the model query this request is about. When given, every
+        ``SynthesizeAPIError`` raised here carries it as ``model_query_id``
+        and its message ends with ``Model query ID: <id>``, so the run can be
+        recovered.
 
     Returns
     -------
@@ -256,28 +287,39 @@ def api_request(
 
         if status in (401, 403):
             raise AuthenticationError(
-                f"Authentication failed ({status}): {body}. "
-                "Check that your SYNTHESIZE_API_KEY is valid.",
+                _with_query_id(
+                    f"Authentication failed ({status}): {body}. "
+                    "Check that your SYNTHESIZE_API_KEY is valid.",
+                    model_query_id,
+                ),
                 status_code=status,
                 response_body=body,
+                model_query_id=model_query_id,
             ) from err
         elif status == 404:
             raise NotFoundError(
-                f"Resource not found: {endpoint}",
+                _with_query_id(f"Resource not found: {endpoint}", model_query_id),
                 status_code=status,
                 response_body=body,
+                model_query_id=model_query_id,
             ) from err
         elif status in (400, 422):
-            raise _validation_error(status, body) from err
+            raise _validation_error(status, body, model_query_id) from err
         else:
             raise SynthesizeAPIError(
-                f"API request failed ({status}): {body}",
+                _with_query_id(
+                    f"API request failed ({status}): {body}", model_query_id
+                ),
                 status_code=status,
                 response_body=body,
+                model_query_id=model_query_id,
             ) from err
 
     except requests.exceptions.RequestException as err:
-        raise SynthesizeAPIError(f"Network error: {err}") from err
+        raise SynthesizeAPIError(
+            _with_query_id(f"Network error: {err}", model_query_id),
+            model_query_id=model_query_id,
+        ) from err
 
 
 def _raise_self_hosted_http_error(err: "requests.exceptions.HTTPError", endpoint: str):

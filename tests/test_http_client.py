@@ -12,6 +12,7 @@ import requests
 
 from pysynthbio.call_model_api import (
     _clean_error_message,
+    _poll_model_query,
     _predict_self_hosted,
     _start_model_query,
 )
@@ -462,3 +463,69 @@ def test_predict_self_hosted_escapes_model_id():
 
     assert result == b"raw"
     assert mock_open.call_args.kwargs["endpoint"] == "/api/models/odd%2Fmodel/predict"
+
+
+# --- model query ID on errors raised while polling a prediction's status ---
+
+
+def _poll_once(monkeypatch, response):
+    monkeypatch.setenv("SYNTHESIZE_API_KEY", "test-token")
+    with patch(
+        "pysynthbio.http_client.requests.request", return_value=response
+    ) as mock_request:
+        try:
+            _poll_model_query("https://example.test", "query-123", 1, 1)
+        finally:
+            assert mock_request.call_args.kwargs["url"] == (
+                "https://example.test/api/model-queries/query-123/status"
+            )
+
+
+def test_poll_structured_validation_error_names_model_query(monkeypatch):
+    body = '{"errors": [{"path": "id", "message": "Unknown query."}]}'
+    with pytest.raises(ValidationError) as excinfo:
+        _poll_once(monkeypatch, _http_error_response(422, body))
+
+    error = excinfo.value
+    assert str(error) == (
+        "Invalid request (422):\n- id: Unknown query.\nModel query ID: query-123"
+    )
+    assert error.model_query_id == "query-123"
+    assert error.status_code == 422
+    assert error.response_body == body
+
+
+def test_poll_server_error_names_model_query(monkeypatch):
+    with pytest.raises(SynthesizeAPIError) as excinfo:
+        _poll_once(monkeypatch, _http_error_response(500, "boom"))
+
+    error = excinfo.value
+    assert str(error) == "API request failed (500): boom\nModel query ID: query-123"
+    assert error.model_query_id == "query-123"
+    assert error.status_code == 500
+
+
+def test_poll_unexpected_payload_names_model_query(monkeypatch):
+    response = MagicMock()
+    response.raise_for_status.return_value = None
+    response.json.return_value = {"nope": 1}
+    with pytest.raises(SynthesizeAPIError) as excinfo:
+        _poll_once(monkeypatch, response)
+
+    assert excinfo.value.model_query_id == "query-123"
+    assert str(excinfo.value).endswith("\nModel query ID: query-123")
+
+
+def test_errors_from_other_requests_have_no_model_query_id(monkeypatch):
+    monkeypatch.setenv("SYNTHESIZE_API_KEY", "test-token")
+    body = '{"errors": [{"path": "x", "message": "Bad."}]}'
+    with patch(
+        "pysynthbio.http_client.requests.request",
+        return_value=_http_error_response(422, body),
+    ):
+        with pytest.raises(ValidationError) as excinfo:
+            api_request("POST", "/api/models/gem-1-bulk/predict", json={})
+
+    assert excinfo.value.model_query_id is None
+    assert "Model query ID" not in str(excinfo.value)
+    assert SynthesizeAPIError("boom", 500).model_query_id is None

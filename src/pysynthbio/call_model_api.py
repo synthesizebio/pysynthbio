@@ -15,6 +15,7 @@ from pysynthbio.http_client import (
     SELF_HOSTED_TIMEOUT,
     SynthesizeAPIError,
     _url_escape,
+    _with_query_id,
     api_request,
     get_json,
     open_arrow_stream,
@@ -160,7 +161,8 @@ def predict_query(
     AuthenticationError
         If the API token is invalid.
     SynthesizeAPIError
-        If API fails or response is invalid.
+        If API fails or response is invalid. Errors raised while polling the
+        query's status carry its ID as ``model_query_id``.
     ValueError
         If no output transformer is registered for the given model_id
         and raw_response is False.
@@ -316,6 +318,8 @@ def _poll_model_query(
     Polls the status endpoint until ready/failed or timeout.
 
     Returns (status, payload) where payload may include downloadUrl or errorUrl.
+    Errors raised here carry ``model_query_id`` and name it in their message,
+    so the run can be recovered.
     """
     start = time.time()
     endpoint = f"/api/model-queries/{model_query_id}/status"
@@ -327,10 +331,16 @@ def _poll_model_query(
             endpoint=endpoint,
             api_base_url=api_base_url,
             timeout=DEFAULT_TIMEOUT,
+            model_query_id=model_query_id,
         )
 
         if not isinstance(payload, dict) or "status" not in payload:
-            raise SynthesizeAPIError(f"Unexpected status response: {payload}")
+            raise SynthesizeAPIError(
+                _with_query_id(
+                    f"Unexpected status response: {payload}", model_query_id
+                ),
+                model_query_id=model_query_id,
+            )
 
         status = str(payload.get("status"))
         last_payload = payload
