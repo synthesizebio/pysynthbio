@@ -1,11 +1,17 @@
 """Static notebook charts using the same saved quantities as VERDICT's report UI."""
 
+from __future__ import annotations
+
 from textwrap import fill
+from typing import TYPE_CHECKING, Any
 
 import matplotlib.pyplot as plt
 from matplotlib.ticker import PercentFormatter
 
 from ._tissue_names import TISSUE_NAMES
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
 
 PURPLE, TEAL = "#6A55A0", "#25857D"
 TRAINING = {
@@ -16,7 +22,24 @@ TRAINING = {
 }
 
 
-def component_outputs(report, name):
+def component_outputs(
+    report: dict[str, Any], name: str
+) -> tuple[list[dict[str, Any]], str]:
+    """A component's outputs and evidence line, printing the evidence.
+
+    Parameters
+    ----------
+    report : dict
+        The trial report.
+    name : str
+        The component name, e.g. ``"outcomes"``, ``"safety"`` or ``"gem2"``.
+
+    Returns
+    -------
+    tuple of (list of dict, str)
+        The outputs and ``"<mode> · <status>"``, or ``([], "unavailable")`` when
+        the report has no such component.
+    """
     component = next((c for c in report["components"] if c["component"] == name), None)
     if not component:
         print(f"{name}: no component supplied")
@@ -26,20 +49,55 @@ def component_outputs(report, name):
     return component.get("outputs", []), evidence
 
 
-def style(ax):
+def style(ax: Axes) -> None:
+    """Apply the shared chart style: no top, right or left spine; faint x grid.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        The axes to style in place.
+    """
     ax.spines[["top", "right", "left"]].set_visible(False)
     ax.grid(axis="x", alpha=0.15)
     ax.set_axisbelow(True)
     ax.tick_params(axis="y", length=0)
 
 
-def comparison_label(trial, comparison_id):
+def comparison_label(trial: dict[str, Any], comparison_id: str) -> str:
+    """``"<experimental> vs <comparator>"`` for a comparison ID.
+
+    Parameters
+    ----------
+    trial : dict
+        The trial section of the report's request.
+    comparison_id : str
+        The comparison to label.
+
+    Returns
+    -------
+    str
+        The label, from the arm labels.
+
+    Raises
+    ------
+    StopIteration
+        If there is no comparison with that ID.
+    KeyError
+        If the comparison names an unknown arm.
+    """
     arms = {a["arm_id"]: a["label"] for a in trial["arms"]}
     pair = next(c for c in trial["comparisons"] if c["comparison_id"] == comparison_id)
     return f"{arms[pair['experimental_arm_id']]} vs {arms[pair['comparator_arm_id']]}"
 
 
-def plot_efficacy(report):
+def plot_efficacy(report: dict[str, Any]) -> None:
+    """Show one bar chart per efficacy prediction, then print how to read them.
+
+    Parameters
+    ----------
+    report : dict
+        The trial report.
+    """
     outputs, evidence = component_outputs(report, "outcomes")
     rows = [o for o in outputs if o["kind"] == "analysis_outcome"]
     if not rows:
@@ -50,7 +108,7 @@ def plot_efficacy(report):
     fig, axes = plt.subplots(
         len(rows), 1, figsize=(11, 3.5 * len(rows)), squeeze=False, layout="constrained"
     )
-    for ax, row in zip(axes[:, 0], rows):
+    for ax, row in zip(axes[:, 0], rows, strict=True):
         prediction = row["prediction"]
         for y, field, status, color in [
             (1, "probability_significant", "status", PURPLE),
@@ -118,7 +176,22 @@ def plot_efficacy(report):
     )
 
 
-def plot_safety(report, comparison_id=None):
+def plot_safety(report: dict[str, Any], comparison_id: str | None = None) -> None:
+    """Show predicted adverse-event incidence for two arms, one chart per seriousness.
+
+    Parameters
+    ----------
+    report : dict
+        The trial report.
+    comparison_id : str, optional
+        The comparison whose arms to show. Defaults to the first comparison, or
+        the first two arms when the trial has no comparisons.
+
+    Raises
+    ------
+    ValueError
+        If ``comparison_id`` names no comparison.
+    """
     outputs, evidence = component_outputs(report, "safety")
     trial = report["request"]["trial"]
     pairs = trial.get("comparisons", [])
@@ -146,7 +219,8 @@ def plot_safety(report, comparison_id=None):
         if o["kind"] == "safety_incidence"
     }
 
-    def value(query, arm):
+    def value(query: dict[str, Any], arm: str) -> float | None:
+        """The predicted incidence for one query and arm, or None."""
         row = lookup.get((query["query_id"], arm), {})
         return row.get("incidence") if row.get("status") == "predicted" else None
 
@@ -165,7 +239,7 @@ def plot_safety(report, comparison_id=None):
             if len(values) == 2 and all(v is not None for v in values):
                 ax.plot(values, [y, y], color="#C7C1CD", linewidth=3)
             for arm_index, (arm, v, color) in enumerate(
-                zip(arms, values, [PURPLE, TEAL])
+                zip(arms, values, [PURPLE, TEAL], strict=False)
             ):
                 if v is None:
                     ax.annotate(
@@ -213,7 +287,7 @@ def plot_safety(report, comparison_id=None):
         )
         ax.invert_yaxis()
         ax.xaxis.set_major_formatter(PercentFormatter(1))
-        for arm, color in zip(arms, [PURPLE, TEAL]):
+        for arm, color in zip(arms, [PURPLE, TEAL], strict=False):
             ax.scatter([], [], color=color, label=labels[arm])
         ax.legend(loc="lower right", frameon=False)
         ax.set_title(
@@ -237,7 +311,29 @@ def plot_safety(report, comparison_id=None):
     )
 
 
-def plot_biology(report, contrast=None, tissue_id=None):
+def plot_biology(
+    report: dict[str, Any],
+    contrast: dict[str, Any] | None = None,
+    tissue_id: str | None = None,
+) -> None:
+    """Show tissue-level expression change, then top genes and pathways for one tissue.
+
+    Parameters
+    ----------
+    report : dict
+        The trial report.
+    contrast : dict, optional
+        The contrast to show, as it appears in the outputs. Defaults to the
+        first contrast with tissue summaries.
+    tissue_id : str, optional
+        The tissue for the gene and pathway charts. Defaults to the tissue with
+        the largest change.
+
+    Raises
+    ------
+    ValueError
+        If ``contrast`` or ``tissue_id`` has no tissue summary.
+    """
     outputs, evidence = component_outputs(report, "gem2")
     aggregates = [
         o
@@ -262,7 +358,8 @@ def plot_biology(report, contrast=None, tissue_id=None):
         )
     )
 
-    def tissue_name(key):
+    def tissue_name(key: str) -> str:
+        """A tissue's display name (the ID if unknown)."""
         return TISSUE_NAMES.get(key, key)
 
     trial = report["request"]["trial"]

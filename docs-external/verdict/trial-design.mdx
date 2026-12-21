@@ -1,0 +1,174 @@
+---
+title: "Trial designs (preview)"
+description: "Build, edit, review and run VERDICT trial designs in Python with Trial."
+---
+
+A `Trial` is an editable VERDICT trial design: the same clinical description the VERDICT web form submits. You build it in Python, look at it in your notebook, ask the server to review it, and run it.
+
+Nothing contacts the API until you call `review()` or `run()`. Every edit is checked offline against the allowed values, and the server has the final say on name resolution, which analyses can run, and validation.
+
+## Quick tour
+
+```python
+from pysynthbio import Trial, VerdictClient, trial_vocabulary
+
+trial_vocabulary()   # every allowed value, offline
+Trial.describe()     # every editable field, as a table
+
+trial = Trial("HCC phase 3")
+trial.population.set_disease("hepatocellular carcinoma")
+trial.edit(phase="phase 3", allocation="randomized", blinding="open label", min_age=18)
+trial.arms.add("Durvalumab", type="experimental", treatments=["durvalumab"])
+trial.arms.add("Sorafenib", type="active comparator", treatments=["sorafenib"])
+trial.endpoints.add("Overall survival", family="overall_survival",
+                    effect_measure="hazard ratio", hypothesis="superiority")
+trial                # renders the design in a notebook; print(trial) in a terminal
+
+client = VerdictClient()
+trial.review(client)                               # what will run; runs nothing
+result = trial.run(client, idempotency_key="hcc-phase3-v1")
+result.efficacy.table                              # readable DataFrames
+result.safety.table
+```
+
+`run()` returns a [`TrialResult`](/pysynthbio/verdict/trial-results). See [VERDICT client](/pysynthbio/verdict/client#creating-a-client) for setting up `VerdictClient`.
+
+## Discovering fields and values
+
+```python
+from pysynthbio import Trial, trial_vocabulary
+
+Trial.describe()                          # DataFrame: field, type, allowed values, meaning
+trial_vocabulary()                        # every enumerated field and its allowed values
+trial_vocabulary().describe("blinding")   # ('NONE', 'SINGLE', 'DOUBLE', 'TRIPLE', 'QUADRUPLE')
+```
+
+Values are matched forgivingly: `"phase 3"`, `"3"` and `"PHASE3"` all mean `PHASE3`; `"open label"` means `NONE` blinding; `"active comparator"` means `active_comparator`. A value that doesn't match raises `TrialDesignError` listing the allowed values:
+
+```python
+trial.edit(blinding="sort of")
+# TrialDesignError: 'sort of' is not a valid blinding; choose one of ['NONE', 'SINGLE', 'DOUBLE', 'TRIPLE', 'QUADRUPLE']
+```
+
+Endpoint families come from the release catalog: `client.trial_catalog()`. The full request schema is available as OpenAPI 3.1 from `client.trial_schema()`.
+
+## The parts of a trial
+
+| Section | What it holds |
+|---|---|
+| `trial.details` | Name, phase(s), start date, allocation, blinding, purpose, sponsor type, arm count, primary endpoint count, enrollment and enrollment type |
+| `trial.population` | Disease (with optional MONDO ID), sex, minimum and maximum age, healthy volunteers, eligibility notes |
+| `trial.arms` | Arms (`Arm`), each with a label, a type and its treatments (`Treatment`) |
+| `trial.endpoints` | Endpoints (`Endpoint`) with role, family, category, effect measure, hypothesis and time frame |
+| `trial.comparisons` | Which arm is compared against which, on which endpoints |
+| `trial.safety_queries` | Adverse-event queries, only for releases without the full Safety catalog |
+| `trial.analyses` | Requested analyses. Default: `efficacy`, `toxicity`, `biology`. `trial_characteristics` (Historical Odds) is opt-in. |
+
+### Details and population
+
+`trial.edit()` changes details and population fields in one call and returns the trial:
+
+```python
+trial.edit(sex="male", max_age=80, enrollment=600, enrollment_type="anticipated",
+           purpose="treatment", sponsor_type="industry", start_date="2024-01")
+trial.population.set_disease("hepatocellular carcinoma", mondo_id="MONDO:0007256")
+trial.analyses = ["efficacy", "toxicity"]
+```
+
+You can also edit a section directly, for example `trial.details.edit(phase="phase 2")` or `trial.population.edit(healthy_volunteers=False)`.
+
+### Arms, treatments, endpoints and comparisons
+
+Arms, endpoints, comparisons and treatments each support `add`, `remove`, `edit`, `list` and lookup by name (case-insensitive) or position:
+
+```python
+trial.arms["Durvalumab"].treatments.add("tremelimumab", role="study", dose="300 mg once")
+trial.arms.rename("Sorafenib", "Sorafenib 400 mg")
+
+trial.endpoints.add("Progression-free survival", family="progression_free_survival",
+                    role="secondary", effect_measure="hazard ratio")
+trial.endpoints.edit("Overall survival", time_frame="up to 5 years")
+
+trial.comparisons.add("Durvalumab", "Sorafenib 400 mg")   # default: every endpoint
+trial.comparisons.edit("Durvalumab vs Sorafenib 400 mg",
+                       remove_endpoints=["Progression-free survival"])
+
+trial.arms.to_frame()                                      # any section as a DataFrame
+```
+
+A few rules worth knowing:
+
+- With exactly two arms and no comparison, the server compares the first arm against the second.
+- A new endpoint joins every existing comparison. Removing an arm removes its comparisons.
+- `trial.comparisons.all_pairs("Placebo")` compares every other arm against one shared control, and `swap()` reverses which arm is experimental.
+- A treatment resolves to ChEMBL by name on review. To set its identity yourself, pass one of `chembl="CHEMBL1336"`, `smiles=...` or `name_only=True` (for example, for radiation).
+
+## Reviewing and running
+
+```python
+review = trial.review(client)
+review                # ready to run, or what needs attention
+review.ok             # True when the design is valid and at least one analysis can run
+review.available      # analyses that will run
+review.unavailable    # analyses the deployed models can't score
+review.to_frame()     # availability as a DataFrame
+```
+
+A `TrialReview` also has `issues`, `entities` (what each disease and treatment name resolved to), `assumptions` and `raw`.
+
+```python
+result = trial.run(client, idempotency_key="hcc-phase3-v1")
+```
+
+`run(client, *, idempotency_key, skip_unavailable=True, wait=True, timeout=3600, poll_interval=5)` reviews the design, submits it and waits for the result.
+
+- Analyses the deployed models can't score are skipped and named in the review instead of refusing the run, like the VERDICT form. Pass `skip_unavailable=False` to turn this off.
+- If the review still has issues, `run()` raises `TrialReviewError` and submits nothing. Its `review` attribute has the details.
+- Reuse `idempotency_key` to recover the same run (for example, after a kernel restart); use a new key for a new run. Keys start with a letter or digit and use only letters, digits, `_`, `.`, `:` or `-`, up to 200 characters.
+- With `wait=False`, `run()` returns the submission receipt (`id`, `status`) instead of waiting. Pick up the result later with `client.wait_for_trial(receipt["id"])`.
+
+If you work with design dictionaries rather than `Trial` objects, the same steps are available as `client.prepare_trial_design(design)` and `client.run_trial_design(design, review_fingerprint, idempotency_key=...)`.
+
+## Variations
+
+Make several versions of a design, run them together, and compare them side by side.
+
+```python
+# Every combination of the given values
+trial.vary(enrollment=[200, 600, 1200]).run(client, idempotency_prefix="hcc-size").table
+
+# Screen drugs: one variant per drug swapped into an arm
+trial.screen("Durvalumab", ["durvalumab", "atezolizumab", "nivolumab"]).run(
+    client, idempotency_prefix="hcc-screen"
+).table
+```
+
+- `trial.vary(**fields)` makes one variant per combination: `trial.vary(sex=["female", "male"], min_age=[18, 65])` makes four. Keys are details and population fields.
+- `trial.screen(arm, drugs, *, replace=None)` swaps each drug into the arm's study treatment (or the treatment named by `replace`), keeping its role and timing and clearing its dose. Everything else stays the same, so the drugs are compared like for like.
+- Both return a `TrialSet`. `TrialSet.review(client)` returns a DataFrame of readiness per variant without running anything. `TrialSet.run(client, *, idempotency_prefix, timeout=3600, poll_interval=5)` submits every variant, waits for all, and returns a `TrialSetResult`.
+- Each variant's idempotency key is `"{idempotency_prefix}:{label}"` (characters a key can't contain become `-`), so rerunning with the same prefix recovers the same runs.
+- `TrialSetResult.table` has one row per variant with its headline numbers. Index it by label for one variant's `TrialResult`.
+
+For a single changed copy, use `trial.variant(sex="female")`. For an exact copy, use `trial.copy("New name")`. To build your own set, use `TrialSet().add(label, trial)`.
+
+## Saving and loading
+
+```python
+trial.save("hcc_phase3.json")          # never calls the API
+trial = Trial.load("hcc_phase3.json")
+
+design = trial.to_dict()               # the JSON body the API accepts
+trial = Trial.from_dict(design)
+```
+
+## Starting from an import
+
+Turn a [Trial Import](/pysynthbio/verdict/client#trial-import-preview) proposal into an editable design:
+
+```python
+proposal = client.import_trial(nct_id="NCT01945775")
+trial = Trial.from_import(proposal)
+trial
+```
+
+Imported values are suggestions, so review the design before running it. The import's evidence stays in `proposal["metadata"]`. If an arm lists alternative regimens ("A or B"), `from_import` warns you: keep one regimen and remove the other treatments before running, because every listed treatment would run as a combination.

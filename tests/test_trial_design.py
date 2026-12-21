@@ -143,6 +143,15 @@ def test_edit_and_variant_change_the_disease():
         "colon cancer",
         "lung cancer",
     ]
+    for label, t in sweep:
+        assert label == f"disease={t.population.disease}"
+
+
+def test_edit_accepts_a_generator_of_analyses():
+    trial = hcc_trial()
+    wanted = list(trial.analyses)
+    trial.edit(analyses=(a for a in wanted))
+    assert trial.analyses == wanted
 
 
 def test_edit_rejects_a_bad_mondo_id_without_changing_the_trial():
