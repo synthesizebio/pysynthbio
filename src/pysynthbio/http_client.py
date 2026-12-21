@@ -30,9 +30,14 @@ def env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-# A model's variant slugs (reference-conditioning, predict-metadata) are served
-# by the same container as their base model, so they resolve to the same host.
-_MODEL_ID_SUFFIXES = ("_reference-conditioning", "_predict-metadata")
+# A model's variant slugs (reference-conditioning, predict-metadata,
+# condition-on-sample-ids) are served by the same container as their base
+# model, so they resolve to the same host.
+_MODEL_ID_SUFFIXES = (
+    "_reference-conditioning",
+    "_predict-metadata",
+    "_condition-on-sample-ids",
+)
 
 
 def _base_model_id(model_id: str) -> str:
