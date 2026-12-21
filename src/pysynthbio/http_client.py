@@ -85,7 +85,18 @@ def _url_escape(value: str) -> str:
 
     Every reserved character, ``/`` included, is escaped, so a model ID can
     never change which endpoint a request reaches.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is ``"."`` or ``".."``. Percent-encoding leaves dots alone,
+        so these would still act as path navigation.
     """
+    if value in (".", ".."):
+        raise ValueError(
+            f"{value!r} is not a valid model ID. Use an ID returned by "
+            "list_models(), such as 'gem-1-bulk'."
+        )
     return quote(value, safe="")
 
 

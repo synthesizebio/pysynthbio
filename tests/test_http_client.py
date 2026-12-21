@@ -2,6 +2,7 @@
 Unit tests for the HTTP client and error handling.
 """
 
+import importlib
 import os
 import unittest
 from unittest.mock import MagicMock, patch
@@ -26,6 +27,10 @@ from pysynthbio.http_client import (
     get_self_hosted,
     open_arrow_stream,
 )
+
+# pysynthbio re-exports the get_example_query function under the same name as
+# its module, so patch the module object rather than a dotted string.
+example_query_module = importlib.import_module("pysynthbio.get_example_query")
 
 
 class TestCleanErrorMessage(unittest.TestCase):
@@ -391,12 +396,28 @@ def test_url_escape_encodes_reserved_characters():
     assert _url_escape("gem-1-bulk") == "gem-1-bulk"
     assert _url_escape("a/b?c#d e") == "a%2Fb%3Fc%23d%20e"
     assert _url_escape("../admin") == "..%2Fadmin"
+    assert _url_escape("...") == "..."
+
+
+@pytest.mark.parametrize("model_id", [".", ".."])
+def test_url_escape_rejects_dot_segments(model_id):
+    with pytest.raises(ValueError, match="not a valid model ID"):
+        _url_escape(model_id)
+
+
+def test_start_model_query_rejects_dot_segment_model_id():
+    with patch("pysynthbio.call_model_api.api_request") as mock_api_request:
+        with pytest.raises(ValueError):
+            _start_model_query("https://example.test", "..", {})
+    mock_api_request.assert_not_called()
 
 
 def test_get_example_query_escapes_model_id():
-    with patch("pysynthbio.get_example_query.api_request") as mock_api_request:
+    with patch.object(example_query_module, "api_request") as mock_api_request:
         mock_api_request.return_value = {}
-        get_example_query("odd/model id", api_base_url="https://example.test")
+        get_example_query(
+            "odd/model id", api_base_url="https://example.test", self_hosted=False
+        )
 
     mock_api_request.assert_called_once_with(
         "GET",
@@ -407,7 +428,7 @@ def test_get_example_query_escapes_model_id():
 
 def test_get_example_query_self_hosted_escapes_model_id(monkeypatch):
     monkeypatch.delenv("SYNTHESIZE_API_KEY", raising=False)
-    with patch("pysynthbio.get_example_query.get_self_hosted") as mock_get:
+    with patch.object(example_query_module, "get_self_hosted") as mock_get:
         mock_get.return_value = {}
         get_example_query("odd/model", api_base_url="http://box:8080", self_hosted=True)
 
