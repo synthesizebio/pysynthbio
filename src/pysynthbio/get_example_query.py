@@ -3,6 +3,7 @@
 from typing import Any, Dict, Optional
 
 from pysynthbio.http_client import (
+    _url_escape,
     api_request,
     get_self_hosted,
     resolve_base_url,
@@ -36,7 +37,7 @@ def get_example_query(
         Example query dictionary for the model.
     """
     base_url = resolve_base_url(api_base_url, model_id=model_id)
-    endpoint = f"/api/models/{model_id}/example-query"
+    endpoint = f"/api/models/{_url_escape(model_id)}/example-query"
     if self_hosted_enabled(self_hosted):
         return get_self_hosted(endpoint, api_base_url=base_url)
     return api_request("GET", endpoint, api_base_url=base_url)
