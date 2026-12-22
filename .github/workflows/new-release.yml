@@ -25,7 +25,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: uv sync --all-extras --dev
+        run: uv sync --locked --all-extras --dev
 
       - name: Verify version matches tag
         run: |
@@ -42,7 +42,7 @@ jobs:
           echo "Version verification passed: $PACKAGE_VERSION"
 
       - name: Run tests
-        run: uv run pytest
+        run: uv run pytest --ignore=tests/test_local_integration.py
 
       - name: Build package
         # uv build resolves the PEP 517 backend (setuptools) in an isolated

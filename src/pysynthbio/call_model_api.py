@@ -98,7 +98,8 @@ def predict_query(
     ----------
     query : dict
         A dictionary representing the query data to send to the API.
-        Use `get_valid_query()` to generate an example.
+        Use `get_example_query()` to generate an example. The dictionary is
+        not modified.
 
         The query dictionary supports the following optional parameters:
 
@@ -321,7 +322,7 @@ def _poll_model_query(
     Errors raised here carry ``model_query_id`` and name it in their message,
     so the run can be recovered.
     """
-    start = time.time()
+    start = time.monotonic()
     endpoint = f"/api/model-queries/{model_query_id}/status"
     last_payload: Dict[str, str] = {}
 
@@ -347,7 +348,7 @@ def _poll_model_query(
         if status in ("ready", "failed"):
             return status, payload  # type: ignore[return-value]
 
-        if (time.time() - start) > timeout_seconds:
+        if (time.monotonic() - start) > timeout_seconds:
             return status, last_payload
 
         time.sleep(max(1, int(poll_interval)))

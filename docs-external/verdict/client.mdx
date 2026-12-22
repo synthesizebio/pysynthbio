@@ -1,0 +1,168 @@
+---
+title: "VERDICT client"
+description: "Call VERDICT models, run trial workflows, and import trials with VerdictClient."
+---
+
+`VerdictClient` talks to VERDICT's versioned JSON API. Use it to call VERDICT models, run trial workflows, and import a trial from ClinicalTrials.gov or a protocol document. It returns the server's scientific JSON unchanged, except for trials, which come back as a [`TrialResult`](/pysynthbio/verdict/trial-results).
+
+<Note>
+  VERDICT needs an approved VERDICT account and its own API key, separate from your `SYNTHESIZE_API_KEY`. The [VERDICT API docs](https://verdict.synthesize.bio/app/api-docs/python) (sign-in required) list the models, operations and input schemas available to you.
+</Note>
+
+## Installation
+
+`VerdictClient` is part of the standard install. The notebook displays and charts for trial results need the `verdict` extra, which adds matplotlib and IPython:
+
+```bash
+pip install "pysynthbio[verdict]"
+```
+
+## Creating a client
+
+Create a key at [verdict.synthesize.bio/app/api-keys](https://verdict.synthesize.bio/app/api-keys). Then either set it in the environment or pass it to the client.
+
+<Tabs>
+  <Tab title="Environment variable">
+    ```bash
+    # macOS / Linux
+    export VERDICT_API_KEY=your_verdict_key_here
+    ```
+
+    ```python
+    from pysynthbio import VerdictClient
+
+    client = VerdictClient()
+    ```
+  </Tab>
+  <Tab title="Argument">
+    ```python
+    from pysynthbio import VerdictClient
+
+    # Avoid hardcoding secrets in source control
+    client = VerdictClient(api_key="SECURE_SECRET_HERE")
+    ```
+  </Tab>
+</Tabs>
+
+`VerdictClient()` raises `ValueError` if no key is passed and `VERDICT_API_KEY` is not set.
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `api_key` | `VERDICT_API_KEY` | Your VERDICT API key |
+| `api_base_url` | `VERDICT_API_BASE_URL`, then `https://verdict.synthesize.bio` | The VERDICT deployment. Must be an HTTPS origin with no credentials, query or fragment. |
+| `timeout` | `60` | Seconds to wait for each HTTP request |
+
+## Calling models
+
+```python
+client.models()                      # models, operations, input schemas, releases and limits
+client.example("safety")             # an example query for a model
+client.example("safety", "predict")  # ...for one operation
+
+model_input = ...  # build this from the example query for your model and operation
+response = client.predict("safety", "predict", model_input, idempotency_key="safety-run-1")
+```
+
+`predict(model, operation, input, *, release=None, idempotency_key=None)` submits a model call and returns the server's response. Pass `release` to pin a model release.
+
+To work with a run by its ID:
+
+```python
+client.run(run_id)            # current status
+client.wait(run_id)           # poll until it is no longer queued or running
+client.result(run_id)         # saved results; does not run inference again
+```
+
+`wait(run_id, *, timeout=1800, interval=5)` raises `TimeoutError` if the run is still going after `timeout` seconds. The run keeps going on the server, so call `wait()` again with the same ID to resume.
+
+### Idempotency keys
+
+An idempotency key tells the server that two submissions are the same request. If a call fails with an uncertain network error, or your notebook kernel restarts, submit again with the **same** key: you get the original run back instead of a second one. Use a **new** key when you want new inference. Keys are non-blank strings of at most 180 characters. If you don't pass one to `predict()` or `submit_workflow()`, the client makes a random key.
+
+## Running trials
+
+A trial workflow input is a JSON file with `trial` and `requested_analyses` keys. Load it with `load_trial()`, then run it:
+
+```python
+from pysynthbio import VerdictClient, load_trial
+
+client = VerdictClient()
+trial_input = load_trial("my_trial.json")   # reads the file; no API call
+
+result = client.run_trial(trial_input, idempotency_key="my-trial-v1")
+result                                      # a TrialResult
+```
+
+`run_trial(trial_input, *, idempotency_key, timeout=3600, poll_interval=5)` submits the trial and waits for its report. The idempotency key is required. If the deployment is not in live mode, it raises `RuntimeError` and submits nothing. It also checks that the report it gets back matches the input you submitted, and raises `ValueError` if not.
+
+To build a trial in Python instead of writing JSON, see [Trial designs](/pysynthbio/verdict/trial-design).
+
+If a trial takes longer than `timeout`, `run_trial()` raises `TrialTimeoutError`. The trial keeps running on the server; pick it up later with its run ID:
+
+```python
+from pysynthbio import TrialTimeoutError
+
+try:
+    result = client.run_trial(trial_input, idempotency_key="my-trial-v1")
+except TrialTimeoutError as error:
+    result = client.wait_for_trial(error.run_id)   # waits again; never resubmits
+```
+
+Other ways to get a trial result by run ID:
+
+```python
+client.wait_for_trial(run_id)      # wait for an existing trial, then fetch its report
+client.get_trial_result(run_id)    # fetch a completed trial's report once; no polling
+```
+
+### Lower-level workflow calls
+
+`run_trial()` is built from these calls, which you can use directly:
+
+```python
+client.workflows()                                   # available workflows and execution mode
+receipt = client.submit_workflow(trial_input, idempotency_key="my-trial-v1")
+client.wait(receipt["id"])
+```
+
+## Trial Import (preview)
+
+Trial Import reads a ClinicalTrials.gov record or a protocol document and returns an editable trial draft. It never submits an analysis.
+
+```python
+from pysynthbio import VerdictClient
+
+client = VerdictClient()
+proposal = client.import_trial(nct_id="NCT01945775")
+# Or: proposal = client.import_trial(document="protocol.pdf")
+
+print(proposal["metadata"]["fields"])
+```
+
+- Pass exactly one of `nct_id` or `document`. A document must be a local PDF, DOCX or TXT file of at most 5 MiB.
+- The result holds a `draft` plus `metadata` with evidence and the fields that need review. Review flagged fields before you use the draft: it is not itself a workflow request.
+- Turn the draft into an editable design with [`Trial.from_import(proposal)`](/pysynthbio/verdict/trial-design#starting-from-an-import).
+- `timeout` defaults to 210 seconds.
+- Extraction errors raise `VerdictAPIError`, even when the server's streamed response has HTTP status 200.
+- Imports have no idempotency key. Retrying starts a fresh extraction, so save successful proposals locally.
+
+Trial Import needs a VERDICT deployment with Trial Import enabled. See the [VERDICT Trial Import guide](https://verdict.synthesize.bio/app/api-docs/trial-import) for review semantics and limits.
+
+## Errors
+
+| Exception | When | Useful attributes |
+|---|---|---|
+| `VerdictAPIError` | The server returned an HTTP error or a response that isn't JSON | `status_code`, `details` (the server's structured error, including validation details) |
+| `TrialTimeoutError` | A trial is still running when `run_trial()` or `wait_for_trial()` stops waiting. Subclass of `TimeoutError`. | `run_id`: pass it to `wait_for_trial()` |
+| `TrialRunError` | A trial finished without a report, for example because it failed | `run_id`, `status` (the server's run status) |
+| `ValueError` | Usually a bad argument: a missing API key, an invalid `api_base_url`, an unusable idempotency key or timeout, or a bad `import_trial()` argument. These are raised before anything is sent. But `run_trial()` and `get_trial_result()` also raise `ValueError` when the returned report doesn't match the run (wrong run ID, a different trial input, or a non-live component), and by then the trial has already been submitted. Don't treat `ValueError` alone as meaning nothing was submitted when you decide whether to retry. | |
+
+```python
+from pysynthbio import VerdictAPIError
+
+try:
+    client.predict("safety", "predict", model_input, idempotency_key="safety-run-1")
+except VerdictAPIError as error:
+    print(error.status_code)
+    print(error.details)
+```

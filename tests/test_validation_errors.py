@@ -21,10 +21,13 @@ def test_production_validation_through_predict_query(monkeypatch):
     monkeypatch.setenv("SYNTHESIZE_API_KEY", "test-token")
     body = (Path(__file__).parent / "fixtures/gem2-validation.json").read_text()
     payload = json.loads(body)
-    with patch(
-        "pysynthbio.http_client.requests.request",
-        return_value=rejected_response(body),
-    ) as request, patch("pysynthbio.call_model_api._poll_model_query") as poll:
+    with (
+        patch(
+            "pysynthbio.http_client.requests.request",
+            return_value=rejected_response(body),
+        ) as request,
+        patch("pysynthbio.call_model_api._poll_model_query") as poll,
+    ):
         with pytest.raises(ValidationError) as caught:
             predict_query({"inputs": []}, model_id="gem-2-sc", auto_authenticate=False)
     error = caught.value
@@ -45,10 +48,13 @@ def test_single_error_and_root_path(monkeypatch, status, path):
     monkeypatch.setenv("SYNTHESIZE_API_KEY", "test-token")
     payload = {"errors": [{"path": path, "message": "Correct the value.", "code": "x"}]}
     body = json.dumps(payload)
-    with patch(
-        "pysynthbio.http_client.requests.request",
-        return_value=rejected_response(body, status),
-    ), pytest.raises(ValidationError) as caught:
+    with (
+        patch(
+            "pysynthbio.http_client.requests.request",
+            return_value=rejected_response(body, status),
+        ),
+        pytest.raises(ValidationError) as caught,
+    ):
         api_request("POST", "/api/models/gem-2/predict", json={})
     assert str(caught.value) == (
         f"Invalid request ({status}):\n- {path or '(request)'}: Correct the value."
@@ -74,10 +80,13 @@ def test_single_error_and_root_path(monkeypatch, status, path):
 )
 def test_fallback_preserves_all_response_data(monkeypatch, body):
     monkeypatch.setenv("SYNTHESIZE_API_KEY", "test-token")
-    with patch(
-        "pysynthbio.http_client.requests.request",
-        return_value=rejected_response(body),
-    ), pytest.raises(ValidationError) as caught:
+    with (
+        patch(
+            "pysynthbio.http_client.requests.request",
+            return_value=rejected_response(body),
+        ),
+        pytest.raises(ValidationError) as caught,
+    ):
         api_request("POST", "/api/models/gem-1-bulk/predict", json={})
     error = caught.value
     assert str(error) == f"Invalid request (422): {body}"

@@ -14,13 +14,14 @@ CONTENT = {
 def test_kwargs_do_not_leak_into_later_calls():
     query = {"inputs": [{"metadata": {"tissue": "liver"}, "num_samples": 1}]}
     original = {"inputs": [{"metadata": {"tissue": "liver"}, "num_samples": 1}]}
-    with patch(MODULE + ".has_synthesize_token", return_value=True), patch(
-        MODULE + "._start_model_query", return_value="id"
-    ) as start, patch(
-        MODULE + "._poll_model_query",
-        return_value=("ready", {"downloadUrl": "https://example.com/result"}),
-    ), patch(
-        MODULE + ".get_json", return_value=CONTENT
+    with (
+        patch(MODULE + ".has_synthesize_token", return_value=True),
+        patch(MODULE + "._start_model_query", return_value="id") as start,
+        patch(
+            MODULE + "._poll_model_query",
+            return_value=("ready", {"downloadUrl": "https://example.com/result"}),
+        ),
+        patch(MODULE + ".get_json", return_value=CONTENT),
     ):
         predict_query(query, model_id="gem-1-bulk", deterministic_latents=True)
         predict_query(query, model_id="gem-1-bulk")

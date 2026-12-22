@@ -15,7 +15,16 @@
             "pages": [
               "models/baseline",
               "models/reference-conditioning",
-              "models/metadata-prediction"
+              "models/metadata-prediction",
+              "models/gem-2"
+            ]
+          },
+          {
+            "group": "VERDICT",
+            "pages": [
+              "verdict/client",
+              "verdict/trial-design",
+              "verdict/trial-results"
             ]
           },
           "self-hosted",

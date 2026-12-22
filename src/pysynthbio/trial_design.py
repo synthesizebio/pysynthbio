@@ -32,15 +32,34 @@ Quick tour::
 
 from __future__ import annotations
 
+import builtins
 import copy
 import hashlib
-import html
 import itertools
 import json
 import re
 import warnings
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Generic,
+    Iterable,
+    Iterator,
+    Literal,
+    TypeVar,
+    Union,
+    overload,
+)
+
+from ._html import escape_or_dash
+
+if TYPE_CHECKING:
+    import pandas as pd
+    from typing_extensions import Self
+
+    from .trials import TrialResult
+    from .verdict import VerdictClient
 
 SCHEMA_VERSION = "verdict.clinical-design/v1"
 
@@ -159,13 +178,38 @@ class TrialDesignError(ValueError):
 
 
 def _key(value: str) -> str:
+    """Canonical comparison key: separators to ``_``, upper case."""
     return re.sub(r"[\s\-/]+", "_", value.strip()).upper()
 
 
 def choose(field: str, value: Any, *, nullable: bool = True) -> str | None:
     """Normalize a vocabulary value forgivingly ("phase 3", "double", "placebo").
 
-    Raises TrialDesignError listing the allowed values when nothing matches.
+    Matching ignores case, spaces, hyphens, slashes and underscores, and accepts
+    the aliases for phase, blinding and arm type (e.g. ``"open label"``).
+
+    Parameters
+    ----------
+    field : str
+        A key of :data:`VOCABULARY`, e.g. ``"phase"`` or ``"blinding"``.
+    value : Any
+        The value to normalize. ``None`` is allowed when ``nullable`` is true.
+    nullable : bool, optional
+        Whether ``None`` is accepted (and returned). Defaults to True.
+
+    Returns
+    -------
+    str or None
+        The canonical vocabulary value, or None when ``value`` is None and
+        ``nullable`` is true.
+
+    Raises
+    ------
+    KeyError
+        If ``field`` is not a vocabulary field.
+    TrialDesignError
+        If ``value`` is None and not nullable, is not a string, or matches no
+        allowed value. The message lists the allowed values.
     """
     allowed = VOCABULARY[field]
     if value is None:
@@ -197,6 +241,7 @@ def choose(field: str, value: Any, *, nullable: bool = True) -> str | None:
 
 
 def _phases(value: Any) -> list[str]:
+    """Normalize one phase, a ``"phase 1/2"`` string, or a list into phase values."""
     if value is None:
         return []
     if isinstance(value, str):
@@ -209,6 +254,7 @@ def _phases(value: Any) -> list[str]:
 
 
 def _age(value: Any, field: str) -> float | None:
+    """Validate an age in years; ``None`` and ``""`` mean not stated."""
     if value is None or value == "":
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
@@ -219,6 +265,7 @@ def _age(value: Any, field: str) -> float | None:
 
 
 def _positive_int(value: Any, field: str) -> int | None:
+    """Validate a positive whole number, or ``None``."""
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -226,7 +273,16 @@ def _positive_int(value: Any, field: str) -> int | None:
     return value
 
 
+@overload
+def _text(value: Any, field: str, *, required: Literal[True]) -> str: ...
+
+
+@overload
+def _text(value: Any, field: str, *, required: bool = False) -> str | None: ...
+
+
 def _text(value: Any, field: str, *, required: bool = False) -> str | None:
+    """Strip a string; blank becomes ``None`` (or raises when ``required``)."""
     if value is None or (isinstance(value, str) and not value.strip()):
         if required:
             raise TrialDesignError(f"{field} must be a nonblank string")
@@ -237,6 +293,7 @@ def _text(value: Any, field: str, *, required: bool = False) -> str | None:
 
 
 def _start_date(value: Any) -> str | None:
+    """Validate a ``YYYY``, ``YYYY-MM`` or ``YYYY-MM-DD`` start date, or ``None``."""
     value = _text(value, "start_date")
     if value is not None and not re.fullmatch(r"\d{4}(-\d{2}(-\d{2})?)?", value):
         raise TrialDesignError("start_date must be YYYY, YYYY-MM or YYYY-MM-DD")
@@ -251,11 +308,8 @@ def _form_number(value: Any) -> int | float | None:
 
 
 def _section(title: str, body: str) -> str:
+    """An HTML sub-heading followed by ``body``."""
     return f"<h4 style='margin:14px 0 4px'>{title}</h4>{body}"
-
-
-def _escape(value: Any) -> str:
-    return html.escape("—" if value is None or value == "" else str(value), quote=True)
 
 
 _DISPLAY = {
@@ -266,6 +320,7 @@ _DISPLAY = {
 
 
 def _label(value: str | None) -> str:
+    """A human-readable label for a vocabulary value (``"—"`` when empty)."""
     if not value:
         return "—"
     if value in _DISPLAY:
@@ -275,13 +330,16 @@ def _label(value: str | None) -> str:
 
 
 def _table(headers: Iterable[str], rows: Iterable[Iterable[Any]]) -> str:
+    """A simple, escaped HTML table."""
     cell = (
         "padding:4px 10px;border-bottom:1px solid #e5e5e5;"
         "text-align:left;vertical-align:top"
     )
-    head = "".join(f"<th style='{cell}'>{_escape(h)}</th>" for h in headers)
+    head = "".join(f"<th style='{cell}'>{escape_or_dash(h)}</th>" for h in headers)
     body = "".join(
-        "<tr>" + "".join(f"<td style='{cell}'>{_escape(v)}</td>" for v in row) + "</tr>"
+        "<tr>"
+        + "".join(f"<td style='{cell}'>{escape_or_dash(v)}</td>" for v in row)
+        + "</tr>"
         for row in rows
     )
     return (
@@ -297,7 +355,23 @@ class TrialVocabulary(dict):
     """Allowed values for every enumerated trial field (a dict of tuples)."""
 
     def describe(self, field: str) -> tuple[str, ...]:
-        """The allowed values of one field, e.g. ``describe("blinding")``."""
+        """The allowed values of one field, e.g. ``describe("blinding")``.
+
+        Parameters
+        ----------
+        field : str
+            A vocabulary field name, such as ``"phase"`` or ``"blinding"``.
+
+        Returns
+        -------
+        tuple of str
+            The allowed values, in contract order.
+
+        Raises
+        ------
+        KeyError
+            If ``field`` is not a known field. The message lists the known ones.
+        """
         if field not in self:
             raise KeyError(f"Unknown field {field!r}; known: {sorted(self)}")
         return self[field]
@@ -306,6 +380,7 @@ class TrialVocabulary(dict):
         return "\n".join(f"{k}: {', '.join(v)}" for k, v in self.items())
 
     def _repr_html_(self) -> str:
+        """Notebook display: one row per field."""
         return _table(
             ["Field", "Allowed values"], [(k, ", ".join(v)) for k, v in self.items()]
         )
@@ -315,6 +390,11 @@ def trial_vocabulary() -> TrialVocabulary:
     """Every enumerated value a trial design accepts. Offline; no API call.
 
     Endpoint families come from the release catalog: ``client.trial_catalog()``.
+
+    Returns
+    -------
+    TrialVocabulary
+        A dict mapping each field name to a tuple of its allowed values.
     """
     return TrialVocabulary(VOCABULARY)
 
@@ -421,14 +501,40 @@ class _Record:
 
     _fields: tuple[str, ...] = ()
 
-    def __init__(self, trial: "Trial | None" = None):
+    def __init__(self, trial: Trial | None = None):
         self._trial = trial
 
     def to_dict(self) -> dict[str, Any]:
+        """The record's fields as a plain dict (values are deep copies).
+
+        Returns
+        -------
+        dict
+            One entry per editable field, keyed by field name.
+        """
         return {f: copy.deepcopy(getattr(self, f)) for f in self._fields}
 
-    def edit(self, **changes: Any):
-        """Change fields by keyword; unknown keys raise. Returns self for chaining."""
+    def edit(self, **changes: Any) -> Self:
+        """Change fields by keyword; unknown keys raise. Returns self for chaining.
+
+        Every change is validated before any is applied, so a failed edit leaves
+        the record unchanged.
+
+        Parameters
+        ----------
+        **changes : Any
+            New values, keyed by field name (see the class's fields).
+
+        Returns
+        -------
+        Self
+            This record, for chaining.
+
+        Raises
+        ------
+        TrialDesignError
+            If a key is not an editable field, or a value fails validation.
+        """
         unknown = set(changes) - set(self._fields)
         if unknown:
             raise TrialDesignError(
@@ -444,6 +550,7 @@ class _Record:
         return self
 
     def show(self) -> None:
+        """Print the record's text summary."""
         print(self)
 
     def __repr__(self) -> str:
@@ -451,11 +558,51 @@ class _Record:
         return f"{type(self).__name__}({values})"
 
     def _repr_html_(self) -> str:
+        """Notebook display: one row per field."""
         return _table(["Field", "Value"], [(f, getattr(self, f)) for f in self._fields])
 
 
 class Treatment(_Record):
-    """One concurrent component of an arm's regimen."""
+    """One concurrent component of an arm's regimen.
+
+    Parameters
+    ----------
+    name : str
+        Treatment name; the server resolves it to ChEMBL on review.
+    role : str, optional
+        Role in the regimen (``treatment_role`` vocabulary), e.g. ``"study"``.
+    timing : str, optional
+        When it is given (``timing`` vocabulary), e.g. ``"concurrent"``.
+    kind : str, optional
+        Treatment type (``treatment_kind`` vocabulary), e.g. ``"drug"``.
+    chembl : str, optional
+        Explicit ChEMBL identity, like ``"CHEMBL1336"``.
+    smiles : str, optional
+        Explicit structure as SMILES (no spaces).
+    name_only : bool, optional
+        True when the treatment has no molecular identity (e.g. radiation).
+        Defaults to False.
+    dose : str, optional
+        Dose as stated; for reference only.
+    dose_stated : bool, optional
+        Whether a dose was stated. When None it follows ``dose``.
+
+    Raises
+    ------
+    TrialDesignError
+        If a value fails validation, or more than one of ``chembl``, ``smiles``
+        and ``name_only`` is set.
+    """
+
+    name: str
+    role: str | None
+    timing: str | None
+    kind: str | None
+    chembl: str | None
+    smiles: str | None
+    name_only: bool
+    dose: str | None
+    dose_stated: bool | None
 
     _fields = (
         "name",
@@ -473,14 +620,14 @@ class Treatment(_Record):
         self,
         name: str,
         *,
-        role=None,
-        timing=None,
-        kind=None,
-        chembl=None,
-        smiles=None,
-        name_only=False,
-        dose=None,
-        dose_stated=None,
+        role: str | None = None,
+        timing: str | None = None,
+        kind: str | None = None,
+        chembl: str | None = None,
+        smiles: str | None = None,
+        name_only: bool = False,
+        dose: str | None = None,
+        dose_stated: bool | None = None,
     ):
         super().__init__()
         self.name = name
@@ -488,7 +635,8 @@ class Treatment(_Record):
         self.chembl, self.smiles, self.name_only = chembl, smiles, name_only
         self.dose, self.dose_stated = dose, dose_stated
 
-    def __setattr__(self, name, value):
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Validate each field as it is set."""
         if name == "name":
             value = _text(value, "treatment name", required=True)
         elif name == "role":
@@ -528,6 +676,7 @@ class Treatment(_Record):
         return "resolve by name"
 
     def _contract(self) -> dict[str, Any]:
+        """This treatment as a clinical-design ``components`` entry."""
         out: dict[str, Any] = {"name": self.name}
         for key, field in (("kind", "kind"), ("role", "role"), ("timing", "timing")):
             if getattr(self, field) is not None:
@@ -547,7 +696,8 @@ class Treatment(_Record):
         return out
 
     @classmethod
-    def _from_contract(cls, data: dict[str, Any]) -> "Treatment":
+    def _from_contract(cls, data: dict[str, Any]) -> Treatment:
+        """Build a treatment from a clinical-design ``components`` entry."""
         identifier = data.get("identifier") or {}
         return cls(
             data["name"],
@@ -566,23 +716,31 @@ class Treatment(_Record):
         )
 
 
-class _Collection:
+_T = TypeVar("_T")
+_R = TypeVar("_R", bound=_Record)
+
+# One endpoint (position, title or Endpoint) or an iterable of them; see
+# ComparisonList._endpoints.
+_EndpointKeys = Union[int, str, "Endpoint", Iterable[Any]]
+
+
+class _Collection(Generic[_T]):
     """Shared list behaviour: lookup by position or name, iteration, tables."""
 
     _noun = "item"
     _name_attr = "label"
 
-    def __init__(self, trial: "Trial"):
+    def __init__(self, trial: Trial):
         self._trial = trial
-        self._items: list[Any] = []
+        self._items: builtins.list[_T] = []
 
     def __len__(self) -> int:
         return len(self._items)
 
-    def __iter__(self) -> Iterator[Any]:
+    def __iter__(self) -> Iterator[_T]:
         return iter(list(self._items))
 
-    def __getitem__(self, key: int | str):
+    def __getitem__(self, key: int | str) -> _T:
         return self.get(key)
 
     def __contains__(self, key: Any) -> bool:
@@ -592,15 +750,47 @@ class _Collection:
         except (KeyError, IndexError):
             return False
 
-    def list(self) -> list[Any]:
-        """The items, in order."""
+    def list(self) -> builtins.list[_T]:
+        """The items, in order.
+
+        Returns
+        -------
+        list
+            A new list; changing it does not change the trial.
+        """
         return list(self._items)
 
-    def names(self) -> list[str]:
+    def names(self) -> builtins.list[str]:
+        """Each item's name (its label, title or term), in order.
+
+        Returns
+        -------
+        list of str
+            The names, in order.
+        """
         return [getattr(item, self._name_attr) for item in self._items]
 
-    def get(self, key: Any):
-        """Look up by position, by name (case-insensitive) or by the item itself."""
+    def get(self, key: Any) -> _T:
+        """Look up by position, by name (case-insensitive) or by the item itself.
+
+        Parameters
+        ----------
+        key : int, str or item
+            A position (negative counts from the end), a name, or an item that
+            is already in this collection.
+
+        Returns
+        -------
+        item
+            The matching item.
+
+        Raises
+        ------
+        IndexError
+            If ``key`` is a position with no item.
+        KeyError
+            If no item has that name (or ``key`` is a bool or another type).
+        """
         if any(key is item for item in self._items):
             return key
         if isinstance(key, bool):
@@ -620,21 +810,91 @@ class _Collection:
         raise KeyError(f"No {self._noun} {key!r}; have {self.names()}")
 
     def index(self, key: Any) -> int:
+        """The position of an item.
+
+        Parameters
+        ----------
+        key : int, str or item
+            Anything :meth:`get` accepts.
+
+        Returns
+        -------
+        int
+            The item's zero-based position.
+
+        Raises
+        ------
+        IndexError, KeyError
+            If there is no such item (see :meth:`get`).
+        """
         item = self.get(key)
         return next(i for i, other in enumerate(self._items) if other is item)
 
-    def move(self, key: Any, position: int):
-        """Move an item to a new position. Returns the trial for chaining."""
+    def move(self, key: Any, position: int) -> Trial:
+        """Move an item to a new position. Returns the trial for chaining.
+
+        Parameters
+        ----------
+        key : int, str or item
+            Anything :meth:`get` accepts.
+        position : int
+            The new position, as for ``list.insert``.
+
+        Returns
+        -------
+        Trial
+            The trial this collection belongs to.
+
+        Raises
+        ------
+        IndexError, KeyError
+            If there is no such item (see :meth:`get`).
+        """
         item = self.get(key)
         self._items.remove(item)
         self._items.insert(position, item)
         return self._trial
 
+    def remove(self, key: Any) -> _T:
+        """Remove an item and return it.
+
+        Parameters
+        ----------
+        key : int, str or item
+            Anything :meth:`get` accepts.
+
+        Returns
+        -------
+        item
+            The removed item.
+
+        Raises
+        ------
+        IndexError, KeyError
+            If there is no such item (see :meth:`get`).
+        """
+        item = self.get(key)
+        self._items.remove(item)
+        self._forget(item)
+        return item
+
+    def clear(self) -> None:
+        """Remove every item (and anything that depended on them)."""
+        for item in list(self._items):
+            self.remove(item)
+
     def show(self) -> None:
+        """Print the collection's text summary."""
         print(self)
 
-    def to_frame(self):
-        """The items as a pandas DataFrame, one row each."""
+    def to_frame(self) -> pd.DataFrame:
+        """The items as a pandas DataFrame, one row each.
+
+        Returns
+        -------
+        pandas.DataFrame
+            The same columns as the notebook table.
+        """
         import pandas as pd
 
         return pd.DataFrame(self._rows(), columns=self._headers())
@@ -648,46 +908,90 @@ class _Collection:
         )
 
     def _repr_html_(self) -> str:
+        """Notebook display: the items as a table."""
         if not self._items:
             return f"<p>No {self._noun}s</p>"
         return _table(self._headers(), self._rows())
 
-    def _headers(self) -> list[str]:  # pragma: no cover - overridden
+    def _forget(self, item: _T) -> None:
+        """Drop whatever depended on a just-removed item (nothing by default)."""
+
+    def _headers(self) -> builtins.list[str]:  # pragma: no cover - overridden
+        """Column headers for the table views."""
         raise NotImplementedError
 
-    def _rows(self) -> list[list[Any]]:  # pragma: no cover - overridden
+    def _rows(self) -> builtins.list[builtins.list[Any]]:  # pragma: no cover
+        """One row of display values per item."""
         raise NotImplementedError
 
 
-class TreatmentList(_Collection):
+class _RecordCollection(_Collection[_R]):
+    """A collection of editable records (treatments, arms, endpoints)."""
+
+    def edit(self, key: Any, **changes: Any) -> _R:
+        """Change one item's fields by keyword (see the item's ``edit``).
+
+        Parameters
+        ----------
+        key : int, str or item
+            Anything :meth:`get` accepts.
+        **changes : Any
+            New field values, keyed by field name.
+
+        Returns
+        -------
+        item
+            The edited item.
+
+        Raises
+        ------
+        IndexError, KeyError
+            If there is no such item (see :meth:`get`).
+        TrialDesignError
+            If a field is unknown or a value fails validation.
+        """
+        return self.get(key).edit(**changes)
+
+
+class TreatmentList(_RecordCollection[Treatment]):
     """An arm's treatments: ``add``, ``remove``, ``edit``, ``list``, ``get``."""
 
     _noun = "treatment"
     _name_attr = "name"
 
-    def add(self, name: "str | Treatment", **fields: Any) -> Treatment:
-        """Add a treatment by name (resolved on review) or a :class:`Treatment`."""
+    def add(self, name: str | Treatment, **fields: Any) -> Treatment:
+        """Add a treatment by name (resolved on review) or a :class:`Treatment`.
+
+        Parameters
+        ----------
+        name : str or Treatment
+            A treatment name, or a ready-made :class:`Treatment` (then
+            ``fields`` is ignored).
+        **fields : Any
+            Other :class:`Treatment` fields, such as ``role`` or ``dose``.
+
+        Returns
+        -------
+        Treatment
+            The added treatment.
+
+        Raises
+        ------
+        TrialDesignError
+            If a field fails validation, or the arm already has 20 treatments.
+        """
         treatment = name if isinstance(name, Treatment) else Treatment(name, **fields)
         if len(self._items) >= 20:
             raise TrialDesignError("An arm can have at most 20 treatments")
         self._items.append(treatment)
         return treatment
 
-    def remove(self, key: Any) -> Treatment:
-        item = self.get(key)
-        self._items.remove(item)
-        return item
-
-    def edit(self, key: Any, **changes: Any) -> Treatment:
-        return self.get(key).edit(**changes)
-
-    def clear(self) -> None:
-        self._items.clear()
-
-    def _headers(self):
+    def _headers(self) -> builtins.list[str]:
+        """Column headers for the table views."""
         return ["Treatment", "Role", "Timing", "Dose", "Identity"]
 
-    def _rows(self):
+    def _rows(self) -> builtins.list[builtins.list[Any]]:
+        """One row of display values per treatment."""
         return [
             [t.name, _label(t.role), _label(t.timing), t.dose, t.identity]
             for t in self._items
@@ -695,17 +999,41 @@ class TreatmentList(_Collection):
 
 
 class Arm(_Record):
-    """A trial arm: label, type and treatments."""
+    """A trial arm: label, type and treatments.
+
+    Create arms with ``trial.arms.add(...)`` rather than directly.
+
+    Parameters
+    ----------
+    trial : Trial
+        The trial the arm belongs to (used to keep labels unique).
+    label : str
+        Arm name, unique within the trial (case-insensitive).
+    type : str, optional
+        Arm type (``arm_type`` vocabulary), e.g. ``"experimental"`` or
+        ``"placebo"``.
+
+    Raises
+    ------
+    TrialDesignError
+        If the label is blank or already used, or the type is not allowed.
+    """
+
+    label: str
+    type: str | None
+    treatments: TreatmentList
+    _trial: Trial
 
     _fields = ("label", "type")
 
-    def __init__(self, trial: "Trial", label: str, type: str | None = None):
+    def __init__(self, trial: Trial, label: str, type: str | None = None):
         object.__setattr__(self, "_trial", trial)
         object.__setattr__(self, "treatments", TreatmentList(trial))
         self.label = label
         self.type = type
 
-    def __setattr__(self, name, value):
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Validate the label (unique in the trial) and type as they are set."""
         if name == "label":
             value = _text(value, "arm label", required=True)
             arms = self._trial.arms if hasattr(self._trial, "arms") else None
@@ -720,6 +1048,13 @@ class Arm(_Record):
         object.__setattr__(self, name, value)
 
     def to_dict(self) -> dict[str, Any]:
+        """The arm as a plain dict, with its treatments as dicts.
+
+        Returns
+        -------
+        dict
+            ``label``, ``type`` and ``treatments`` (a list of treatment dicts).
+        """
         return {
             "label": self.label,
             "type": self.type,
@@ -731,13 +1066,14 @@ class Arm(_Record):
         return f"Arm({self.label!r}, {_label(self.type)}: {regimen})"
 
     def _repr_html_(self) -> str:
+        """Notebook display: the arm heading and its treatments table."""
         return (
-            f"<p><strong>{_escape(self.label)}</strong> · "
-            f"{_escape(_label(self.type))}</p>" + self.treatments._repr_html_()
+            f"<p><strong>{escape_or_dash(self.label)}</strong> · "
+            f"{escape_or_dash(_label(self.type))}</p>" + self.treatments._repr_html_()
         )
 
 
-class ArmList(_Collection):
+class ArmList(_RecordCollection[Arm]):
     """The trial's arms: add, remove, edit, rename, list, get and move."""
 
     _noun = "arm"
@@ -745,7 +1081,27 @@ class ArmList(_Collection):
     def add(
         self, label: str, type: str | None = None, *, treatments: Iterable[Any] = ()
     ) -> Arm:
-        """Add an arm; ``treatments`` takes names, field dicts or Treatments."""
+        """Add an arm; ``treatments`` takes names, field dicts or Treatments.
+
+        Parameters
+        ----------
+        label : str
+            Arm name, unique within the trial.
+        type : str, optional
+            Arm type (``arm_type`` vocabulary).
+        treatments : iterable, optional
+            Treatment names, dicts of :class:`Treatment` fields, or Treatments.
+
+        Returns
+        -------
+        Arm
+            The added arm.
+
+        Raises
+        ------
+        TrialDesignError
+            If the trial already has 12 arms, or a value fails validation.
+        """
         if len(self._items) >= 12:
             raise TrialDesignError("A trial can have at most 12 arms")
         arm = Arm(self._trial, label, type)
@@ -758,26 +1114,59 @@ class ArmList(_Collection):
         return arm
 
     def remove(self, key: Any) -> Arm:
-        """Remove an arm and every comparison that uses it."""
-        arm = self.get(key)
-        self._trial.comparisons._drop_arm(arm)
-        self._items.remove(arm)
-        return arm
+        """Remove an arm and every comparison that uses it.
 
-    def edit(self, key: Any, **changes: Any) -> Arm:
-        return self.get(key).edit(**changes)
+        Parameters
+        ----------
+        key : int, str or Arm
+            The arm's position, label or the arm itself.
+
+        Returns
+        -------
+        Arm
+            The removed arm.
+
+        Raises
+        ------
+        IndexError, KeyError
+            If there is no such arm.
+        """
+        return super().remove(key)
 
     def rename(self, key: Any, label: str) -> Arm:
+        """Give an arm a new label.
+
+        Parameters
+        ----------
+        key : int, str or Arm
+            The arm's position, label or the arm itself.
+        label : str
+            The new label, unique within the trial.
+
+        Returns
+        -------
+        Arm
+            The renamed arm.
+
+        Raises
+        ------
+        IndexError, KeyError
+            If there is no such arm.
+        TrialDesignError
+            If the label is blank or already used.
+        """
         return self.edit(key, label=label)
 
-    def clear(self) -> None:
-        for arm in list(self._items):
-            self.remove(arm)
+    def _forget(self, item: Arm) -> None:
+        """Drop the comparisons that used a removed arm."""
+        self._trial.comparisons._drop_arm(item)
 
-    def _headers(self):
+    def _headers(self) -> builtins.list[str]:
+        """Column headers for the table views."""
         return ["Arm", "Type", "Treatments"]
 
-    def _rows(self):
+    def _rows(self) -> builtins.list[builtins.list[Any]]:
+        """One row of display values per arm."""
         return [
             [
                 a.label,
@@ -792,7 +1181,46 @@ class ArmList(_Collection):
 
 
 class Endpoint(_Record):
-    """A trial endpoint and its planned analysis."""
+    """A trial endpoint and its planned analysis.
+
+    Create endpoints with ``trial.endpoints.add(...)`` rather than directly.
+
+    Parameters
+    ----------
+    trial : Trial
+        The trial the endpoint belongs to.
+    title : str
+        Registered endpoint title.
+    role : str, optional
+        ``"primary"`` or ``"secondary"`` (``endpoint_role`` vocabulary).
+    family : str, optional
+        Release endpoint family key; see ``client.trial_catalog()``. Stored in
+        lower case with spaces as underscores.
+    category : str, optional
+        Scientific category (``endpoint_category`` vocabulary).
+    effect_measure : str, optional
+        Planned effect measure, e.g. ``"hazard ratio"``.
+    hypothesis : str, optional
+        Planned hypothesis, e.g. ``"superiority"``.
+    time_frame : str, optional
+        Time frame notes.
+    notes : str, optional
+        Free-text notes, such as the endpoint definition.
+
+    Raises
+    ------
+    TrialDesignError
+        If a value fails validation.
+    """
+
+    title: str
+    role: str | None
+    family: str | None
+    category: str | None
+    effect_measure: str | None
+    hypothesis: str | None
+    time_frame: str | None
+    notes: str | None
 
     _fields = (
         "title",
@@ -807,16 +1235,16 @@ class Endpoint(_Record):
 
     def __init__(
         self,
-        trial: "Trial",
+        trial: Trial,
         title: str,
         *,
-        role=None,
-        family=None,
-        category=None,
-        effect_measure=None,
-        hypothesis=None,
-        time_frame=None,
-        notes=None,
+        role: str | None = None,
+        family: str | None = None,
+        category: str | None = None,
+        effect_measure: str | None = None,
+        hypothesis: str | None = None,
+        time_frame: str | None = None,
+        notes: str | None = None,
     ):
         object.__setattr__(self, "_trial", trial)
         self.title, self.role = title, role
@@ -824,7 +1252,8 @@ class Endpoint(_Record):
         self.effect_measure, self.hypothesis = effect_measure, hypothesis
         self.time_frame, self.notes = time_frame, notes
 
-    def __setattr__(self, name, value):
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Validate each field as it is set."""
         if name == "title":
             value = _text(value, "endpoint title", required=True)
         elif name == "family":
@@ -849,7 +1278,7 @@ class Endpoint(_Record):
         return f"Endpoint({self.title!r}{', ' + plan if plan else ''})"
 
 
-class EndpointList(_Collection):
+class EndpointList(_RecordCollection[Endpoint]):
     """The trial's endpoints: add, remove, edit, list, get and move."""
 
     _noun = "endpoint"
@@ -861,6 +1290,24 @@ class EndpointList(_Collection):
         Fields: family, category, effect_measure, hypothesis, time_frame, notes.
 
         New endpoints join every existing comparison; edit comparisons to change that.
+
+        Parameters
+        ----------
+        title : str
+            Endpoint title, unique within the trial (case-insensitive).
+        **fields : Any
+            Other :class:`Endpoint` fields, such as ``role`` or ``family``.
+
+        Returns
+        -------
+        Endpoint
+            The added endpoint.
+
+        Raises
+        ------
+        TrialDesignError
+            If the trial already has 20 endpoints, the title is already used, or
+            a value fails validation.
         """
         if len(self._items) >= 20:
             raise TrialDesignError("A trial can have at most 20 endpoints")
@@ -873,20 +1320,31 @@ class EndpointList(_Collection):
         return endpoint
 
     def remove(self, key: Any) -> Endpoint:
-        """Remove an endpoint, and comparisons left with no endpoint."""
-        endpoint = self.get(key)
-        self._items.remove(endpoint)
-        self._trial.comparisons._drop_endpoint(endpoint)
-        return endpoint
+        """Remove an endpoint, and comparisons left with no endpoint.
 
-    def edit(self, key: Any, **changes: Any) -> Endpoint:
-        return self.get(key).edit(**changes)
+        Parameters
+        ----------
+        key : int, str or Endpoint
+            The endpoint's position, title or the endpoint itself.
 
-    def clear(self) -> None:
-        for endpoint in list(self._items):
-            self.remove(endpoint)
+        Returns
+        -------
+        Endpoint
+            The removed endpoint.
 
-    def _headers(self):
+        Raises
+        ------
+        IndexError, KeyError
+            If there is no such endpoint.
+        """
+        return super().remove(key)
+
+    def _forget(self, item: Endpoint) -> None:
+        """Take a removed endpoint out of comparisons; drop any left empty."""
+        self._trial.comparisons._drop_endpoint(item)
+
+    def _headers(self) -> builtins.list[str]:
+        """Column headers for the table views."""
         return [
             "Endpoint",
             "Role",
@@ -896,7 +1354,8 @@ class EndpointList(_Collection):
             "Time frame",
         ]
 
-    def _rows(self):
+    def _rows(self) -> builtins.list[builtins.list[Any]]:
+        """One row of display values per endpoint."""
         return [
             [
                 e.title,
@@ -911,7 +1370,19 @@ class EndpointList(_Collection):
 
 
 class Comparison:
-    """An experimental arm compared against a comparator on some endpoints."""
+    """An experimental arm compared against a comparator on some endpoints.
+
+    Create comparisons with ``trial.comparisons.add(...)`` rather than directly.
+
+    Parameters
+    ----------
+    experimental : Arm
+        The experimental arm.
+    comparator : Arm
+        The arm it is compared against.
+    endpoints : list of Endpoint
+        The endpoints the comparison is made on.
+    """
 
     def __init__(self, experimental: Arm, comparator: Arm, endpoints: list[Endpoint]):
         self.experimental, self.comparator, self.endpoints = (
@@ -922,6 +1393,7 @@ class Comparison:
 
     @property
     def label(self) -> str:
+        """``"<experimental> vs <comparator>"``, from the arm labels."""
         return f"{self.experimental.label} vs {self.comparator.label}"
 
     def __repr__(self) -> str:
@@ -930,7 +1402,7 @@ class Comparison:
         )
 
 
-class ComparisonList(_Collection):
+class ComparisonList(_Collection[Comparison]):
     """Comparisons: add, remove, edit, swap, list, get and clear.
 
     Look one up by position, by ``"A vs B"``, or with ``get("A", "B")``.
@@ -938,7 +1410,31 @@ class ComparisonList(_Collection):
 
     _noun = "comparison"
 
-    def get(self, key: Any, comparator: Any = None):  # type: ignore[override]
+    def get(  # type: ignore[override]
+        self, key: Any, comparator: Any = None
+    ) -> Comparison:
+        """Look up a comparison by position, ``"A vs B"``, or two arms.
+
+        Parameters
+        ----------
+        key : int, str, Comparison or Arm
+            A position, an ``"A vs B"`` label, a comparison, or (with
+            ``comparator``) the experimental arm's position, label or the arm.
+        comparator : int, str or Arm, optional
+            The comparator arm. When given, ``key`` names the experimental arm.
+
+        Returns
+        -------
+        Comparison
+            The matching comparison.
+
+        Raises
+        ------
+        IndexError
+            If ``key`` is a position with no comparison.
+        KeyError
+            If there is no such comparison or arm.
+        """
         if comparator is not None:
             experimental = self._trial.arms.get(key)
             comparator = self._trial.arms.get(comparator)
@@ -952,11 +1448,37 @@ class ComparisonList(_Collection):
         return super().get(key)
 
     def add(
-        self, experimental: Any, comparator: Any, endpoints: Iterable[Any] | None = None
+        self,
+        experimental: Any,
+        comparator: Any,
+        endpoints: _EndpointKeys | None = None,
     ) -> Comparison:
         """Compare two arms on some endpoints (default: every endpoint).
 
         Adding an existing pair in the other direction reverses it instead.
+
+        Parameters
+        ----------
+        experimental : int, str or Arm
+            The experimental arm's position, label or the arm itself.
+        comparator : int, str or Arm
+            The comparator arm, in the same forms.
+        endpoints : endpoint or iterable of endpoints, optional
+            Positions, titles or Endpoints. Defaults to every endpoint.
+
+        Returns
+        -------
+        Comparison
+            The new comparison, or the existing one for this pair of arms
+            (updated to this direction and these endpoints).
+
+        Raises
+        ------
+        IndexError, KeyError
+            If an arm or endpoint does not exist.
+        TrialDesignError
+            If both arms are the same, the trial has no endpoints (when
+            ``endpoints`` is omitted), or it already has 24 comparisons.
         """
         exp, comp = self._trial.arms.get(experimental), self._trial.arms.get(comparator)
         if exp is comp:
@@ -973,6 +1495,25 @@ class ComparisonList(_Collection):
         return comparison
 
     def remove(self, key: Any, comparator: Any = None) -> Comparison:
+        """Remove a comparison and return it.
+
+        Parameters
+        ----------
+        key : int, str, Comparison or Arm
+            Anything :meth:`get` accepts.
+        comparator : int, str or Arm, optional
+            The comparator arm, when ``key`` names the experimental arm.
+
+        Returns
+        -------
+        Comparison
+            The removed comparison.
+
+        Raises
+        ------
+        IndexError, KeyError
+            If there is no such comparison (see :meth:`get`).
+        """
         item = self.get(key, comparator)
         self._items.remove(item)
         return item
@@ -982,11 +1523,38 @@ class ComparisonList(_Collection):
         key: Any,
         comparator: Any = None,
         *,
-        endpoints=None,
-        add_endpoints=(),
-        remove_endpoints=(),
+        endpoints: _EndpointKeys | None = None,
+        add_endpoints: _EndpointKeys = (),
+        remove_endpoints: _EndpointKeys = (),
     ) -> Comparison:
-        """Replace, add or remove a comparison's endpoints."""
+        """Replace, add or remove a comparison's endpoints.
+
+        Parameters
+        ----------
+        key : int, str, Comparison or Arm
+            Anything :meth:`get` accepts.
+        comparator : int, str or Arm, optional
+            The comparator arm, when ``key`` names the experimental arm.
+        endpoints : endpoint or iterable of endpoints, optional
+            The new endpoint set (positions, titles or Endpoints). Defaults to
+            the comparison's current endpoints.
+        add_endpoints : endpoint or iterable of endpoints, optional
+            Endpoints to add.
+        remove_endpoints : endpoint or iterable of endpoints, optional
+            Endpoints to remove.
+
+        Returns
+        -------
+        Comparison
+            The edited comparison.
+
+        Raises
+        ------
+        IndexError, KeyError
+            If the comparison or an endpoint does not exist.
+        TrialDesignError
+            If no endpoint would be left.
+        """
         item = self.get(key, comparator)
         chosen = (
             self._endpoints(endpoints)
@@ -1006,18 +1574,53 @@ class ComparisonList(_Collection):
         return item
 
     def swap(self, key: Any, comparator: Any = None) -> Comparison:
-        """Reverse which arm is experimental."""
+        """Reverse which arm is experimental.
+
+        Parameters
+        ----------
+        key : int, str, Comparison or Arm
+            Anything :meth:`get` accepts.
+        comparator : int, str or Arm, optional
+            The comparator arm, when ``key`` names the experimental arm.
+
+        Returns
+        -------
+        Comparison
+            The swapped comparison.
+
+        Raises
+        ------
+        IndexError, KeyError
+            If there is no such comparison (see :meth:`get`).
+        """
         item = self.get(key, comparator)
         item.experimental, item.comparator = item.comparator, item.experimental
         return item
 
-    def clear(self) -> None:
-        self._items.clear()
-
     def all_pairs(
-        self, comparator: Any, endpoints: Iterable[Any] | None = None
+        self, comparator: Any, endpoints: _EndpointKeys | None = None
     ) -> list[Comparison]:
-        """Compare every other arm against one comparator (e.g. a shared control)."""
+        """Compare every other arm against one comparator (e.g. a shared control).
+
+        Parameters
+        ----------
+        comparator : int, str or Arm
+            The shared comparator arm.
+        endpoints : endpoint or iterable of endpoints, optional
+            Positions, titles or Endpoints. Defaults to every endpoint.
+
+        Returns
+        -------
+        list of Comparison
+            One comparison per other arm, in arm order.
+
+        Raises
+        ------
+        IndexError, KeyError
+            If the arm or an endpoint does not exist.
+        TrialDesignError
+            As for :meth:`add`.
+        """
         control = self._trial.arms.get(comparator)
         return [
             self.add(arm, control, endpoints)
@@ -1026,8 +1629,9 @@ class ComparisonList(_Collection):
         ]
 
     def _endpoints(
-        self, keys: Iterable[Any] | None, default_all: bool = True
-    ) -> list[Endpoint]:
+        self, keys: _EndpointKeys | None, default_all: bool = True
+    ) -> builtins.list[Endpoint]:
+        """Resolve endpoint keys; ``None`` means all (or none if not default_all)."""
         if keys is None:
             if default_all:
                 if not len(self._trial.endpoints):
@@ -1039,19 +1643,23 @@ class ComparisonList(_Collection):
         return [self._trial.endpoints.get(k) for k in keys]
 
     def _drop_arm(self, arm: Arm) -> None:
+        """Drop every comparison that uses ``arm``."""
         self._items = [
             c for c in self._items if arm not in (c.experimental, c.comparator)
         ]
 
     def _drop_endpoint(self, endpoint: Endpoint) -> None:
+        """Remove ``endpoint`` from comparisons and drop any left empty."""
         for item in self._items:
             item.endpoints = [e for e in item.endpoints if e is not endpoint]
         self._items = [c for c in self._items if c.endpoints]
 
-    def _headers(self):
+    def _headers(self) -> builtins.list[str]:
+        """Column headers for the table views."""
         return ["Experimental", "Comparator", "Endpoints"]
 
-    def _rows(self):
+    def _rows(self) -> builtins.list[builtins.list[Any]]:
+        """One row of display values per comparison."""
         return [
             [
                 c.experimental.label,
@@ -1062,42 +1670,95 @@ class ComparisonList(_Collection):
         ]
 
 
-class SafetyQueryList(_Collection):
+class SafetyQueryList(_Collection["SafetyQueryList.Query"]):
     """Adverse-event queries; only for releases without the full Safety catalog."""
 
     _noun = "safety query"
     _name_attr = "term"
 
     class Query:
+        """One adverse-event query: a term and its seriousness.
+
+        Parameters
+        ----------
+        term : str
+            The adverse-event term.
+        seriousness : str
+            ``"serious"`` or ``"other"``.
+
+        Raises
+        ------
+        TrialDesignError
+            If the term is blank or the seriousness is not allowed.
+        """
+
         def __init__(self, term: str, seriousness: str):
             self.term = _text(term, "term", required=True)
             self.seriousness = choose("seriousness", seriousness, nullable=False)
 
-        def __repr__(self):
+        def __repr__(self) -> str:
             return f"Query({self.term!r}, {self.seriousness})"
 
-    def add(self, term: str, seriousness: str = "serious"):
+    def add(self, term: str, seriousness: str = "serious") -> SafetyQueryList.Query:
+        """Add an adverse-event query.
+
+        Parameters
+        ----------
+        term : str
+            The adverse-event term.
+        seriousness : str, optional
+            ``"serious"`` (default) or ``"other"``.
+
+        Returns
+        -------
+        SafetyQueryList.Query
+            The added query.
+
+        Raises
+        ------
+        TrialDesignError
+            If the term is blank or the seriousness is not allowed.
+        """
         query = self.Query(term, seriousness)
         self._items.append(query)
         return query
 
-    def remove(self, key: Any):
-        item = self.get(key)
-        self._items.remove(item)
-        return item
-
-    def clear(self) -> None:
-        self._items.clear()
-
-    def _headers(self):
+    def _headers(self) -> builtins.list[str]:
+        """Column headers for the table views."""
         return ["Term", "Seriousness"]
 
-    def _rows(self):
+    def _rows(self) -> builtins.list[builtins.list[Any]]:
+        """One row of display values per query."""
         return [[q.term, q.seriousness] for q in self._items]
 
 
 class TrialDetails(_Record):
-    """Trial-level details: name, phase(s), start date and design metadata."""
+    """Trial-level details: name, phase(s), start date and design metadata.
+
+    Every field except ``name`` starts unset (``phases`` as an empty list).
+
+    Parameters
+    ----------
+    name : str
+        The trial name.
+
+    Raises
+    ------
+    TrialDesignError
+        If the name is blank.
+    """
+
+    name: str
+    phases: list[str]
+    start_date: str | None
+    allocation: str | None
+    blinding: str | None
+    purpose: str | None
+    sponsor_type: str | None
+    arm_count: int | None
+    primary_endpoint_count: int | None
+    enrollment: int | None
+    enrollment_type: str | None
 
     _fields = (
         "name",
@@ -1119,12 +1780,30 @@ class TrialDetails(_Record):
         for field in self._fields[1:]:
             setattr(self, field, [] if field == "phases" else None)
 
-    def edit(self, **changes: Any):
+    def edit(self, **changes: Any) -> Self:
+        """Change fields by keyword; ``phase`` is accepted for ``phases``.
+
+        Parameters
+        ----------
+        **changes : Any
+            New values, keyed by field name (see :meth:`Trial.describe`).
+
+        Returns
+        -------
+        Self
+            These details, for chaining.
+
+        Raises
+        ------
+        TrialDesignError
+            If a key is not an editable field, or a value fails validation.
+        """
         if "phase" in changes:  # the singular is the common case
             changes["phases"] = changes.pop("phase")
         return super().edit(**changes)
 
-    def __setattr__(self, name, value):
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Validate each field as it is set."""
         if name == "name":
             value = _text(value, "name", required=True)
         elif name == "phases":
@@ -1141,6 +1820,7 @@ class TrialDetails(_Record):
 
     @property
     def phase(self) -> str:
+        """The phases as display text, e.g. ``"Phase 1 / Phase 2"`` ("—" if unset)."""
         return (
             " / ".join(
                 p.replace("EARLY_PHASE", "Early phase ").replace("PHASE", "Phase ")
@@ -1151,18 +1831,29 @@ class TrialDetails(_Record):
 
 
 class Population(_Record):
-    """Who the trial enrols: disease, sex, ages, healthy volunteers and notes."""
+    """Who the trial enrols: disease, sex, ages, healthy volunteers and notes.
+
+    Every field starts unset (``conditions`` as an empty list).
+    """
+
+    conditions: list[dict[str, str]]
+    sex: str | None
+    min_age: float | None
+    max_age: float | None
+    healthy_volunteers: bool | None
+    notes: str | None
 
     _fields = ("conditions", "sex", "min_age", "max_age", "healthy_volunteers", "notes")
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.conditions = []
         self.sex = self.min_age = self.max_age = self.healthy_volunteers = (
             self.notes
         ) = None
 
-    def __setattr__(self, name, value):
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Validate each field as it is set."""
         if name == "conditions":
             value = [self._condition(c) for c in value]
             if len(value) > 20:
@@ -1184,6 +1875,7 @@ class Population(_Record):
 
     @staticmethod
     def _condition(value: Any) -> dict[str, str]:
+        """Normalize a condition name or dict to ``{"name", "mondoId"?}``."""
         if isinstance(value, str):
             value = {"name": value}
         name = _text(value.get("name"), "disease", required=True)
@@ -1198,10 +1890,29 @@ class Population(_Record):
 
     @property
     def disease(self) -> str | None:
+        """The first condition's name, or None if no condition is set."""
         return self.conditions[0]["name"] if self.conditions else None
 
-    def set_disease(self, name: str, mondo_id: str | None = None):
-        """Set the trial's single disease (replacing others). Returns self."""
+    def set_disease(self, name: str, mondo_id: str | None = None) -> Population:
+        """Set the trial's single disease (replacing others). Returns self.
+
+        Parameters
+        ----------
+        name : str
+            The condition name; MONDO resolves on review.
+        mondo_id : str, optional
+            An explicit MONDO identity, like ``"MONDO:0007256"``.
+
+        Returns
+        -------
+        Population
+            This population, for chaining.
+
+        Raises
+        ------
+        TrialDesignError
+            If the name is blank or ``mondo_id`` is malformed.
+        """
         self.conditions = [
             {"name": name, **({"mondoId": mondo_id} if mondo_id else {})}
         ]
@@ -1209,6 +1920,7 @@ class Population(_Record):
 
     @property
     def summary(self) -> str:
+        """One line: disease, sex limit, age range and healthy volunteers."""
         parts = [self.disease]
         if self.sex and self.sex != "all":
             parts.append(f"{self.sex} only")
@@ -1234,6 +1946,16 @@ class Trial:
     :attr:`comparisons`, :attr:`safety_queries` and :attr:`analyses`. Display it in a
     notebook, ``print`` it, or use ``to_dict()``/``save()``. Every edit is validated
     against the contract vocabulary offline; :meth:`review` asks the server.
+
+    Parameters
+    ----------
+    name : str, optional
+        The trial name. Defaults to ``"Untitled trial"``.
+
+    Raises
+    ------
+    TrialDesignError
+        If the name is blank.
     """
 
     def __init__(self, name: str = "Untitled trial"):
@@ -1248,8 +1970,14 @@ class Trial:
     # -- discovery -------------------------------------------------------------------
 
     @staticmethod
-    def describe():
-        """Every editable field, its type, allowed values and meaning (DataFrame)."""
+    def describe() -> pd.DataFrame:
+        """Every editable field, its type, allowed values and meaning (DataFrame).
+
+        Returns
+        -------
+        pandas.DataFrame
+            Columns ``field``, ``type``, ``allowed values`` and ``meaning``.
+        """
         import pandas as pd
 
         return pd.DataFrame(
@@ -1264,6 +1992,7 @@ class Trial:
 
     @property
     def name(self) -> str:
+        """The trial name (same as ``details.name``)."""
         return self.details.name
 
     @name.setter
@@ -1272,6 +2001,11 @@ class Trial:
 
     @property
     def analyses(self) -> list[str]:
+        """The requested analyses (``analysis`` vocabulary).
+
+        Setting it normalizes and de-duplicates the values, and raises
+        :class:`TrialDesignError` for an unknown or empty list.
+        """
         return list(self._analyses)
 
     @analyses.setter
@@ -1285,6 +2019,25 @@ class Trial:
         """Change details and population fields in one call. Returns self.
 
         Example: ``trial.edit(phase="phase 2", sex="male", min_age=18)``.
+
+        The changes are tried on a copy first, so a failed edit leaves the trial
+        unchanged.
+
+        Parameters
+        ----------
+        **changes : Any
+            Details fields (plus ``phase``), population fields (plus ``disease``
+            and ``mondo_id``) and ``analyses``. See :meth:`describe`.
+
+        Returns
+        -------
+        Trial
+            This trial, for chaining.
+
+        Raises
+        ------
+        TrialDesignError
+            If a key is not an editable field, or a value fails validation.
         """
         details = {k: v for k, v in changes.items() if k in _DETAIL_KEYS}
         population = {k: v for k, v in changes.items() if k in _POPULATION_KEYS}
@@ -1299,7 +2052,13 @@ class Trial:
         self._apply(details, population, changes.get("analyses"))
         return self
 
-    def _apply(self, details, population, analyses) -> None:
+    def _apply(
+        self,
+        details: dict[str, Any],
+        population: dict[str, Any],
+        analyses: Iterable[str] | None,
+    ) -> None:
+        """Apply already-sorted details, population and analyses changes."""
         if details:
             self.details.edit(**details)
         disease = population.pop("disease", None)
@@ -1312,14 +2071,43 @@ class Trial:
             self.analyses = analyses
 
     def copy(self, name: str | None = None) -> "Trial":
-        """An independent copy (optionally renamed)."""
+        """An independent copy (optionally renamed).
+
+        Parameters
+        ----------
+        name : str, optional
+            A new name for the copy. Defaults to this trial's name.
+
+        Returns
+        -------
+        Trial
+            A deep copy that shares nothing with this trial.
+        """
         twin = Trial.from_dict(self.to_dict())
         if name:
             twin.details.name = name
         return twin
 
     def variant(self, name: str | None = None, **changes: Any) -> "Trial":
-        """A copy with details/population changes: ``trial.variant(sex="male")``."""
+        """A copy with details/population changes: ``trial.variant(sex="male")``.
+
+        Parameters
+        ----------
+        name : str, optional
+            A new name for the copy. Defaults to this trial's name.
+        **changes : Any
+            Changes, as for :meth:`edit`.
+
+        Returns
+        -------
+        Trial
+            The changed copy; this trial is not modified.
+
+        Raises
+        ------
+        TrialDesignError
+            If a key is not an editable field, or a value fails validation.
+        """
         twin = self.copy(name)
         twin.edit(**changes)
         return twin
@@ -1329,14 +2117,30 @@ class Trial:
 
         ``trial.vary(sex=["female", "male"], min_age=[18, 65])`` makes four trials.
         Keys are details/population fields (see :meth:`describe`).
+
+        Parameters
+        ----------
+        **sweeps : iterable
+            For each field, the values to try.
+
+        Returns
+        -------
+        TrialSet
+            One variant per combination, labelled like ``"sex=female, min_age=18"``.
+
+        Raises
+        ------
+        TrialDesignError
+            If no field is given, a key is not an editable field, or a value
+            fails validation.
         """
         if not sweeps:
             raise TrialDesignError("Pass at least one field to vary")
         names = list(sweeps)
         variants = TrialSet()
         for values in itertools.product(*(list(sweeps[n]) for n in names)):
-            label = ", ".join(f"{n}={v}" for n, v in zip(names, values))
-            changes = dict(zip(names, values))
+            label = ", ".join(f"{n}={v}" for n, v in zip(names, values, strict=True))
+            changes = dict(zip(names, values, strict=True))
             variants.add(label, self.variant(f"{self.name} ({label})", **changes))
         return variants
 
@@ -1351,6 +2155,29 @@ class Trial:
         comparisons stay the same, so results compare drugs like for like::
 
             trial.screen("Experimental", ["ribociclib", "palbociclib", "abemaciclib"])
+
+        Parameters
+        ----------
+        arm : int, str or Arm
+            The arm to swap drugs into.
+        drugs : iterable
+            Treatment names, dicts of :class:`Treatment` fields, or Treatments.
+        replace : int, str or Treatment, optional
+            The treatment to replace. Defaults to the arm's first study (or
+            role-less) treatment, else its first treatment.
+
+        Returns
+        -------
+        TrialSet
+            One variant per drug, labelled by the drug name.
+
+        Raises
+        ------
+        IndexError, KeyError
+            If the arm or ``replace`` treatment does not exist.
+        TrialDesignError
+            If the arm has no treatments, ``drugs`` is empty, two drugs share a
+            name, or a drug's fields fail validation.
         """
         target = self.arms.get(arm)
         position = self.arms.index(target)
@@ -1391,7 +2218,13 @@ class Trial:
     # -- serialization ---------------------------------------------------------------
 
     def to_dict(self) -> dict[str, Any]:
-        """The ``verdict.clinical-design/v1`` JSON body the API accepts."""
+        """The ``verdict.clinical-design/v1`` JSON body the API accepts.
+
+        Returns
+        -------
+        dict
+            The design, ready for :meth:`VerdictClient.prepare_trial_design`.
+        """
         d, p = self.details, self.population
         endpoints = self.endpoints.list()
         arms = self.arms.list()
@@ -1471,22 +2304,85 @@ class Trial:
         return design
 
     def to_json(self, indent: int = 2) -> str:
+        """The design (see :meth:`to_dict`) as a JSON string.
+
+        Parameters
+        ----------
+        indent : int, optional
+            JSON indentation. Defaults to 2.
+
+        Returns
+        -------
+        str
+            The JSON text.
+        """
         return json.dumps(self.to_dict(), indent=indent)
 
     def save(self, path: str | Path) -> Path:
-        """Write the design as JSON; never calls the API."""
+        """Write the design as JSON; never calls the API.
+
+        Parameters
+        ----------
+        path : str or pathlib.Path
+            Where to write the file (overwritten if it exists).
+
+        Returns
+        -------
+        pathlib.Path
+            The path written.
+        """
         path = Path(path)
         path.write_text(self.to_json(), encoding="utf-8")
         return path
 
     @classmethod
-    def load(cls, path: str | Path) -> "Trial":
-        """Read a design saved with :meth:`save` (or any clinical-design JSON)."""
+    def load(cls, path: str | Path) -> Trial:
+        """Read a design saved with :meth:`save` (or any clinical-design JSON).
+
+        Parameters
+        ----------
+        path : str or pathlib.Path
+            The JSON file to read.
+
+        Returns
+        -------
+        Trial
+            The loaded trial.
+
+        Raises
+        ------
+        OSError
+            If the file cannot be read.
+        json.JSONDecodeError
+            If the file is not valid JSON.
+        TrialDesignError
+            If the design has another schema version or an invalid value.
+        """
         return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
     @classmethod
-    def from_dict(cls, design: dict[str, Any]) -> "Trial":
-        """Build a Trial from a ``verdict.clinical-design/v1`` dict."""
+    def from_dict(cls, design: dict[str, Any]) -> Trial:
+        """Build a Trial from a ``verdict.clinical-design/v1`` dict.
+
+        Parameters
+        ----------
+        design : dict
+            A clinical-design body, such as :meth:`to_dict` returns.
+
+        Returns
+        -------
+        Trial
+            The new trial.
+
+        Raises
+        ------
+        TrialDesignError
+            If ``schemaVersion`` is present and not
+            ``verdict.clinical-design/v1``, or a value fails validation.
+        KeyError, IndexError
+            If a required key (an arm label, a comparison's arm or endpoint
+            index) is missing or out of range.
+        """
         if design.get("schemaVersion", SCHEMA_VERSION) != SCHEMA_VERSION:
             raise TrialDesignError(f"Expected schemaVersion {SCHEMA_VERSION!r}")
         trial = cls(design.get("name") or "Untitled trial")
@@ -1548,11 +2444,32 @@ class Trial:
         return trial
 
     @classmethod
-    def from_import(cls, proposal: dict[str, Any]) -> "Trial":
+    def from_import(cls, proposal: dict[str, Any]) -> Trial:
         """Build a Trial from ``client.import_trial(...)`` output.
 
         Review the result: imported values are suggestions, and the import's
         evidence stays in ``proposal["metadata"]``.
+
+        Parameters
+        ----------
+        proposal : dict
+            The result of :meth:`VerdictClient.import_trial` (or its ``draft``).
+
+        Returns
+        -------
+        Trial
+            The imported trial.
+
+        Raises
+        ------
+        TrialDesignError
+            If an imported value fails validation.
+
+        Warns
+        -----
+        UserWarning
+            If an arm lists alternative regimens, which would run as a
+            combination.
         """
         draft = proposal.get("draft", proposal)
         custom = draft.get("custom") or {}
@@ -1667,28 +2584,86 @@ class Trial:
 
     # -- server --------------------------------------------------------------------
 
-    def review(self, client, *, idempotency_key: str | None = None) -> "TrialReview":
-        """Ask the server to resolve names and check every analysis. Runs nothing."""
+    def review(
+        self, client: VerdictClient, *, idempotency_key: str | None = None
+    ) -> TrialReview:
+        """Ask the server to resolve names and check every analysis. Runs nothing.
+
+        Parameters
+        ----------
+        client : VerdictClient
+            The client to call.
+        idempotency_key : str, optional
+            The key to review under; reuse it for :meth:`run`. Defaults to a
+            new random key.
+
+        Returns
+        -------
+        TrialReview
+            What the server resolved and which analyses can run.
+
+        Raises
+        ------
+        ValueError
+            If ``idempotency_key`` is malformed.
+        VerdictAPIError
+            If the request fails.
+        """
         return TrialReview(
             client.prepare_trial_design(self.to_dict(), idempotency_key), self
         )
 
     def run(
         self,
-        client,
+        client: VerdictClient,
         *,
         idempotency_key: str,
         skip_unavailable: bool = True,
         wait: bool = True,
         timeout: float = 3600,
         poll_interval: float = 5,
-    ):
+    ) -> TrialResult | dict[str, Any]:
         """Review, submit and (by default) wait for a :class:`~pysynthbio.TrialResult`.
 
         Analyses the deployed models cannot score are skipped (and named in the
         review) instead of refusing the run, like the VERDICT form. Reuse
         ``idempotency_key`` to recover the same run; use a new one for a new run.
         With ``wait=False`` the submission receipt (``id``, ``status``) is returned.
+
+        Parameters
+        ----------
+        client : VerdictClient
+            The client to call.
+        idempotency_key : str
+            The run's key, used for both review and submission.
+        skip_unavailable : bool, optional
+            Drop analyses the server cannot run instead of failing. Defaults to
+            True.
+        wait : bool, optional
+            Wait for the result. Defaults to True.
+        timeout : float, optional
+            Seconds to wait. Defaults to 3600.
+        poll_interval : float, optional
+            Seconds between status checks. Defaults to 5.
+
+        Returns
+        -------
+        TrialResult or dict
+            The result, or the submission receipt when ``wait`` is False.
+
+        Raises
+        ------
+        TrialReviewError
+            If the review still has issues or no analysis can run. Nothing is
+            submitted.
+        ValueError
+            If ``idempotency_key``, ``timeout`` or ``poll_interval`` is invalid.
+        VerdictAPIError
+            If a request fails.
+        TrialTimeoutError
+            If the run is still going after ``timeout``.
+        TrialRunError
+            If the run ends without a report.
         """
         design = self.to_dict()
         review = TrialReview(client.prepare_trial_design(design, idempotency_key), self)
@@ -1742,9 +2717,11 @@ class Trial:
         return "\n".join(lines)
 
     def show(self) -> None:
+        """Print the trial's text summary."""
         print(self)
 
     def _repr_html_(self) -> str:
+        """Notebook display: overview table and one section per collection."""
         d, p = self.details, self.population
         overview = _table(
             ["", ""],
@@ -1763,7 +2740,7 @@ class Trial:
         )
         section = _section
         return (
-            f"<div><h3 style='margin:0 0 6px'>{_escape(d.name)}</h3>{overview}"
+            f"<div><h3 style='margin:0 0 6px'>{escape_or_dash(d.name)}</h3>{overview}"
             + section("Arms", self.arms._repr_html_())
             + section("Endpoints", self.endpoints._repr_html_())
             + section("Comparisons", self.comparisons._repr_html_())
@@ -1780,9 +2757,15 @@ class Trial:
 
 
 class TrialReviewError(RuntimeError):
-    """The server found issues; nothing was submitted. ``.review`` has the details."""
+    """The server found issues; nothing was submitted. ``.review`` has the details.
 
-    def __init__(self, review: "TrialReview"):
+    Parameters
+    ----------
+    review : TrialReview
+        The review that blocked the run.
+    """
+
+    def __init__(self, review: TrialReview):
         self.review = review
         problems = (
             "; ".join(i.get("message", "") for i in review.issues)
@@ -1792,7 +2775,15 @@ class TrialReviewError(RuntimeError):
 
 
 class TrialReview:
-    """What the server resolved for a design and whether each analysis can run."""
+    """What the server resolved for a design and whether each analysis can run.
+
+    Parameters
+    ----------
+    response : dict
+        The ``prepare_trial_design`` response.
+    trial : Trial, optional
+        The trial that was reviewed.
+    """
 
     def __init__(self, response: dict[str, Any], trial: Trial | None = None):
         self.raw = response
@@ -1811,6 +2802,7 @@ class TrialReview:
 
     @property
     def available(self) -> list[str]:
+        """Analyses that can run (any outcome other than ``"unavailable"``)."""
         return [
             a["analysis"]
             for a in self.availability
@@ -1819,23 +2811,33 @@ class TrialReview:
 
     @property
     def unavailable(self) -> list[str]:
+        """Analyses the server cannot run for this design."""
         return [
             a["analysis"]
             for a in self.availability
             if a.get("outcome") == "unavailable"
         ]
 
-    def to_frame(self):
-        """Analysis availability as a DataFrame."""
+    def to_frame(self) -> pd.DataFrame:
+        """Analysis availability as a DataFrame.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Columns ``analysis``, ``outcome`` and ``reasons``.
+        """
         import pandas as pd
 
         return pd.DataFrame(
-            [
-                (a["analysis"], a.get("outcome"), " ".join(a.get("reasons") or []))
-                for a in self.availability
-            ],
-            columns=["analysis", "outcome", "reasons"],
+            self._availability_rows(), columns=["analysis", "outcome", "reasons"]
         )
+
+    def _availability_rows(self) -> list[tuple[Any, Any, str]]:
+        """One ``(analysis, outcome, reasons)`` row per analysis."""
+        return [
+            (a["analysis"], a.get("outcome"), " ".join(a.get("reasons") or []))
+            for a in self.availability
+        ]
 
     def __repr__(self) -> str:
         lines = [f"Review: {'ready to run' if self.ok else 'needs attention'}"]
@@ -1857,6 +2859,7 @@ class TrialReview:
         return "\n".join(lines)
 
     def _repr_html_(self) -> str:
+        """Notebook display: issues, availability, entities and model notes."""
         parts = [f"<h4>Review: {'ready to run' if self.ok else 'needs attention'}</h4>"]
         if self.issues:
             parts.append(
@@ -1866,13 +2869,7 @@ class TrialReview:
                 )
             )
         parts.append(
-            _table(
-                ["Analysis", "Outcome", "Reasons"],
-                [
-                    (a["analysis"], a.get("outcome"), " ".join(a.get("reasons") or []))
-                    for a in self.availability
-                ],
-            )
+            _table(["Analysis", "Outcome", "Reasons"], self._availability_rows())
         )
         if self.entities:
             parts.append(
@@ -1891,7 +2888,7 @@ class TrialReview:
         if self.assumptions:
             parts.append(
                 f"<details><summary>{len(self.assumptions)} model notes</summary><ul>"
-                + "".join(f"<li>{_escape(a)}</li>" for a in self.assumptions)
+                + "".join(f"<li>{escape_or_dash(a)}</li>" for a in self.assumptions)
                 + "</ul></details>"
             )
         return "".join(parts)
@@ -1910,12 +2907,37 @@ def _variant_key(prefix: str, label: str) -> str:
 
 
 class TrialSet:
-    """Named trial variants to review and run together (see :meth:`Trial.vary`)."""
+    """Named trial variants to review and run together (see :meth:`Trial.vary`).
+
+    Parameters
+    ----------
+    trials : dict of str to Trial, optional
+        Initial variants, keyed by label (copied).
+    """
 
     def __init__(self, trials: dict[str, Trial] | None = None):
         self._trials: dict[str, Trial] = dict(trials or {})
 
-    def add(self, label: str, trial: Trial) -> "TrialSet":
+    def add(self, label: str, trial: Trial) -> TrialSet:
+        """Add a variant under a new label.
+
+        Parameters
+        ----------
+        label : str
+            The variant's label, unique in the set.
+        trial : Trial
+            The variant.
+
+        Returns
+        -------
+        TrialSet
+            This set, for chaining.
+
+        Raises
+        ------
+        TrialDesignError
+            If ``label`` is already used.
+        """
         if label in self._trials:
             raise TrialDesignError(f"A variant named {label!r} already exists")
         self._trials[label] = trial
@@ -1924,17 +2946,41 @@ class TrialSet:
     def __getitem__(self, label: str) -> Trial:
         return self._trials[label]
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[tuple[str, Trial]]:
         return iter(self._trials.items())
 
     def __len__(self) -> int:
         return len(self._trials)
 
     def labels(self) -> list[str]:
+        """The variant labels, in order.
+
+        Returns
+        -------
+        list of str
+            The labels.
+        """
         return list(self._trials)
 
-    def review(self, client):
-        """Review every variant (no runs); a DataFrame of readiness per variant."""
+    def review(self, client: VerdictClient) -> pd.DataFrame:
+        """Review every variant (no runs); a DataFrame of readiness per variant.
+
+        Parameters
+        ----------
+        client : VerdictClient
+            The client to call.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Columns ``variant``, ``ready``, ``will run``, ``skipped`` and
+            ``issues``.
+
+        Raises
+        ------
+        VerdictAPIError
+            If a review request fails.
+        """
         import pandas as pd
 
         rows = []
@@ -1955,18 +3001,48 @@ class TrialSet:
 
     def run(
         self,
-        client,
+        client: VerdictClient,
         *,
         idempotency_prefix: str,
         timeout: float = 3600,
         poll_interval: float = 5,
-    ):
+    ) -> TrialSetResult:
         """Submit every variant, then wait for all. Returns a :class:`TrialSetResult`.
 
         Each variant's key is ``"{idempotency_prefix}:{label}"``; rerun with the same
         prefix to recover the same runs.
+
+        Parameters
+        ----------
+        client : VerdictClient
+            The client to call.
+        idempotency_prefix : str
+            Prefix for each variant's idempotency key. Long keys are shortened
+            with a hash of the label.
+        timeout : float, optional
+            Seconds to wait for each run. Defaults to 3600.
+        poll_interval : float, optional
+            Seconds between status checks. Defaults to 5.
+
+        Returns
+        -------
+        TrialSetResult
+            The results, keyed by variant label.
+
+        Raises
+        ------
+        TrialReviewError
+            If a variant cannot run. Earlier variants may already be submitted.
+        ValueError
+            If a key, ``timeout`` or ``poll_interval`` is invalid.
+        VerdictAPIError
+            If a request fails.
+        TrialTimeoutError
+            If a run is still going after ``timeout``.
+        TrialRunError
+            If a run ends without a report.
         """
-        receipts = {
+        receipts: dict[str, Any] = {
             label: trial.run(
                 client,
                 idempotency_key=_variant_key(idempotency_prefix, label),
@@ -1989,6 +3065,7 @@ class TrialSet:
         )
 
     def _repr_html_(self) -> str:
+        """Notebook display: one row per variant."""
         return _table(
             ["Variant", "Population", "Phase"],
             [
@@ -1999,16 +3076,22 @@ class TrialSet:
 
 
 class TrialSetResult:
-    """Results of a :class:`TrialSet`, side by side."""
+    """Results of a :class:`TrialSet`, side by side.
+
+    Parameters
+    ----------
+    results : dict of str to TrialResult
+        Each variant's result, keyed by label.
+    """
 
     def __init__(self, results: dict[str, Any]):
         self.results = results
 
-    def __getitem__(self, label: str):
+    def __getitem__(self, label: str) -> Any:
         return self.results[label]
 
     @property
-    def table(self):
+    def table(self) -> pd.DataFrame:
         """One row per variant: status and headline estimates (DataFrame)."""
         import pandas as pd
 
@@ -2021,4 +3104,5 @@ class TrialSetResult:
         return self.table.to_string(index=False)
 
     def _repr_html_(self) -> str:
+        """Notebook display: :attr:`table` as HTML."""
         return self.table.to_html(index=False, na_rep="—")
