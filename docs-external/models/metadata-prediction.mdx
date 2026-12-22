@@ -83,8 +83,8 @@ query["inputs"] = [
 
 result = pysynthbio.predict_query(query, model_id="gem-1-bulk_predict-metadata")
 
-# Access predictions for the first (and only) sample
-print(result[0]["metadata"])
+# Predictions for the first (and only) sample
+print(result["metadata"].iloc[0])
 ```
 
 ## Query parameters
@@ -112,33 +112,28 @@ query["seed"] = 123
 
 ## Understanding the results
 
-The results from metadata prediction are returned as a list of output dictionaries, one per input sample. Each output dictionary contains:
+`predict_query()` returns a dictionary of pandas DataFrames. Each has one row per input sample, in the order you sent them:
 
-- `metadata`: Predicted metadata values for the sample
-- `classifier_probs`: Probability distributions over possible values for each metadata field
-- `latents`: Latent representations capturing biological, technical, and perturbation information
+- `metadata`: Predicted value of each metadata field
+- `classifier_probs`: For each categorical metadata field, a dictionary of possible values and their probabilities
+- `latents`: Biological, technical, and perturbation latent vectors, one list per cell
+- `expression`: Expression counts the model generates for each sample
 
 ```python
-print(f"Number of outputs: {len(result)}")
-
-# Access the first sample's output
-first_output = result[0]
-print(first_output.keys())
+print(result.keys())
+print(f"Number of samples: {len(result['metadata'])}")
 ```
 
 ### Predicted metadata
 
-Each output's `metadata` field contains the predicted values for that sample:
+Each column of `metadata` is a metadata field:
 
 ```python
-for i, output in enumerate(result):
-    print(f"Sample {i}: {output['metadata']}")
+metadata = result["metadata"]
+print(metadata[["cell_type_ontology_id", "tissue_ontology_id", "disease_ontology_id"]])
 
-# Access specific predictions for first sample
-first_sample = result[0]["metadata"]
-print(first_sample.get("cell_type_ontology_id"))
-print(first_sample.get("tissue_ontology_id"))
-print(first_sample.get("disease_ontology_id"))
+# Predictions for the first sample
+print(metadata.iloc[0])
 ```
 
 ### Classifier probabilities
@@ -146,8 +141,8 @@ print(first_sample.get("disease_ontology_id"))
 For categorical metadata fields, the model returns probability distributions over all possible values. These are useful for understanding prediction confidence:
 
 ```python
-first_output = result[0]
-cell_type_probs = first_output["classifier_probs"]["cell_type"]
+# Cell type probabilities for the first sample
+cell_type_probs = result["classifier_probs"]["cell_type_ontology_id"].iloc[0]
 sorted_probs = sorted(cell_type_probs.items(), key=lambda x: x[1], reverse=True)
 print("Top predicted cell types:", sorted_probs[:5])
 ```
@@ -157,9 +152,9 @@ print("Top predicted cell types:", sorted_probs[:5])
 The model also returns latent vectors that capture biological, technical, and perturbation characteristics:
 
 ```python
-first_output = result[0]
-biological_latents = first_output["latents"]["biological"]
-technical_latents = first_output["latents"]["technical"]
+# Latent vectors for the first sample
+biological_latents = result["latents"]["biological"].iloc[0]
+technical_latents = result["latents"]["technical"].iloc[0]
 ```
 
 ## Use cases
@@ -181,7 +176,7 @@ query["inputs"] = [
 
 result = pysynthbio.predict_query(query, model_id="gem-1-bulk_predict-metadata")
 
-annotations = pd.DataFrame([output["metadata"] for output in result])
+annotations = result["metadata"].copy()
 annotations["sample_id"] = unlabeled_counts.columns.tolist()
 ```
 
@@ -191,7 +186,7 @@ Validate existing sample labels against predicted metadata:
 
 ```python
 provided_labels = ["UBERON:0002107", "UBERON:0002107", "UBERON:0000955", "UBERON:0000955"]
-predicted_labels = [output["metadata"].get("tissue_ontology_id") for output in result]
+predicted_labels = result["metadata"]["tissue_ontology_id"]
 
 mismatches = [
     i for i, (provided, predicted) in enumerate(zip(provided_labels, predicted_labels))
@@ -210,7 +205,7 @@ import numpy as np
 
 batch_labels = ["batch1", "batch1", "batch2", "batch2"]
 
-technical_latents = [output["latents"]["technical"] for output in result]
+technical_latents = result["latents"]["technical"]
 for batch in set(batch_labels):
     batch_indices = [i for i, batch_name in enumerate(batch_labels) if batch_name == batch]
     batch_mean = np.mean([technical_latents[i][0] for i in batch_indices])
@@ -227,7 +222,7 @@ Use `get_example_query()` to see the expected structure.
 
 ### Gene order
 
-Ensure your counts are in the same gene order expected by the model. The gene order should match what the baseline model expects. You can retrieve this from any prediction result's `gene_order` field.
+Ensure your counts are in the same gene order expected by the model. The gene order should match what the baseline model expects. You can retrieve it from the column names of a baseline prediction's `expression` DataFrame: `result["expression"].columns`.
 
 ### Non-negative counts
 
