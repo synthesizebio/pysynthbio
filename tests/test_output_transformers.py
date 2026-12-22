@@ -5,6 +5,7 @@ from unittest.mock import patch
 import pandas as pd
 import pytest
 
+from pysynthbio.gem2_output_transformers import transform_gem2_metadata
 from pysynthbio.output_transformers import (
     OUTPUT_TRANSFORMERS,
     transform_metadata_model_output,
@@ -124,6 +125,43 @@ def test_standard_transformer_returns_dataframes():
     assert isinstance(result["expression"], pd.DataFrame)
     assert list(result["expression"].columns) == ["GENE1", "GENE2"]
     assert result["expression"].iloc[0].tolist() == [10, 20]
+
+
+@pytest.mark.parametrize(
+    "transform, response",
+    [
+        (transform_standard_model_output, FAKE_STANDARD_JSON),
+        (transform_metadata_model_output, FAKE_METADATA_JSON),
+    ],
+)
+def test_metadata_starts_with_a_generated_sample_id(transform, response):
+    metadata = transform(response)["metadata"]
+
+    assert list(metadata.columns) == ["sample_id", "tissue"]
+    expected = [f"sample_{i + 1}" for i in range(len(response["outputs"]))]
+    assert metadata["sample_id"].tolist() == expected
+
+
+def test_server_sample_id_is_kept_once_and_moved_first():
+    output = {"counts": [1, 2], "metadata": {"tissue": "brain", "sample_id": "GSM1"}}
+    response = {"gene_order": ["GENE1", "GENE2"], "outputs": [output]}
+    metadata = transform_standard_model_output(response)["metadata"]
+
+    assert list(metadata.columns) == ["sample_id", "tissue"]
+    assert metadata["sample_id"].tolist() == ["GSM1"]
+    assert list(output["metadata"]) == ["tissue", "sample_id"]  # not mutated
+
+
+def test_gem2_predicted_metadata_starts_with_sample_id():
+    row = {
+        "predicted_metadata": {"tissue": "brain"},
+        "latents": {"encoded": [0.1]},
+        "classifier_probabilities": {"tissue": {"brain": 0.9}},
+    }
+    metadata = transform_gem2_metadata({"outputs": [row, row]})["metadata"]
+
+    assert list(metadata.columns) == ["sample_id", "tissue"]
+    assert metadata["sample_id"].tolist() == ["sample_1", "sample_2"]
 
 
 MOCK_PREDICT_QUERY = "pysynthbio.call_model_api"

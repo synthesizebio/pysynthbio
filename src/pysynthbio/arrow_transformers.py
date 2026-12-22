@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING, Dict, Optional, Union
 import numpy as np
 import pandas as pd
 
+from pysynthbio.output_transformers import _add_sample_id
+
 if TYPE_CHECKING:
     import pyarrow as pa
 
@@ -121,7 +123,7 @@ def _latents_frame(table: "pa.Table") -> pd.DataFrame:
 
 def _transform_expression(table: "pa.Table", gene_order: Optional[list]) -> Dict:
     return {
-        "metadata": pd.DataFrame(table.column("metadata").to_pylist()),
+        "metadata": _add_sample_id(pd.DataFrame(table.column("metadata").to_pylist())),
         "expression": _expression_frame(table.column("counts"), gene_order),
         "latents": _latents_frame(table),
     }
@@ -129,7 +131,7 @@ def _transform_expression(table: "pa.Table", gene_order: Optional[list]) -> Dict
 
 def _transform_predict_metadata(table: "pa.Table", gene_order: Optional[list]) -> Dict:
     return {
-        "metadata": pd.DataFrame(table.column("metadata").to_pylist()),
+        "metadata": _add_sample_id(pd.DataFrame(table.column("metadata").to_pylist())),
         "latents": pd.DataFrame(table.column("latents").to_pylist()),
         "classifier_probs": pd.DataFrame(table.column("classifier_probs").to_pylist()),
         "expression": _expression_frame(

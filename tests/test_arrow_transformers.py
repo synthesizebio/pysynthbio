@@ -60,6 +60,7 @@ def test_baseline_stream_to_frames():
     assert str(expression.dtypes.iloc[0]).startswith("int")
 
     assert result["metadata"].iloc[1]["sex"] == "female"
+    assert result["metadata"].columns[0] == "sample_id"
     assert list(result["latents"].columns) == [
         "biological",
         "technical",
@@ -90,3 +91,4 @@ def test_predict_metadata_stream_to_frames():
     assert set(result) == {"metadata", "latents", "classifier_probs", "expression"}
     assert result["expression"].iloc[0].tolist() == [1, 2, 3]
     assert result["metadata"].iloc[0]["sex"] == "male"
+    assert result["metadata"].columns[0] == "sample_id"

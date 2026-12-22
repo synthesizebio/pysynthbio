@@ -76,6 +76,8 @@ Each operation returns a dictionary of DataFrames:
 | `predict-metadata` | `metadata`, `classifier_probs`, `latents`, `expression` | `metadata` holds the predictions and `latents` has an `encoded` column. `expression` has one row per result and no columns, because this operation doesn't generate counts. |
 | `autoencode` | `expression`, `metadata`, `latents`, `provenance` | `expression` holds the reconstructed counts. `provenance` gives each row's `model_release_id` and `vae_run_id`. `latents` has no columns. |
 
+The first column of `metadata` is always `sample_id`.
+
 The older GEM-2 model names (for example `gem-2-bulk_baseline` or `gem-2-sc_predict-metadata`) return the same formats as the matching operation.
 
 Pass `raw_response=True` to get the server's original response unchanged instead of DataFrames:

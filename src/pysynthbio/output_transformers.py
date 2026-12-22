@@ -10,6 +10,20 @@ from typing import Dict, Tuple
 import pandas as pd
 
 
+def _add_sample_id(metadata: pd.DataFrame) -> pd.DataFrame:
+    """Return a copy with exactly one ``sample_id`` column, placed first.
+
+    A ``sample_id`` sent by the server is kept. Otherwise rows are labelled
+    ``sample_1``, ``sample_2``, ... in order, as rsynthbio does.
+    """
+    if "sample_id" in metadata.columns:
+        others = [name for name in metadata.columns if name != "sample_id"]
+        return metadata[["sample_id", *others]].copy()
+    labelled = metadata.copy()
+    labelled.insert(0, "sample_id", [f"sample_{i + 1}" for i in range(len(metadata))])
+    return labelled
+
+
 def _transform_result_to_frames(
     content: dict,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
@@ -19,7 +33,8 @@ def _transform_result_to_frames(
     Returns:
         tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]: A tuple containing:
             - expression_df (pd.DataFrame): DataFrame of expression counts.
-            - metadata_df (pd.DataFrame): DataFrame of sample metadata.
+            - metadata_df (pd.DataFrame): DataFrame of sample metadata, with
+              ``sample_id`` first.
             - latents_df (pd.DataFrame): DataFrame of latents, which may be empty
               if not present in the response.
     """
@@ -66,7 +81,7 @@ def _transform_result_to_frames(
             latents_rows.append(output["latents"])
 
     expression = pd.DataFrame(expression_rows, columns=gene_order)
-    metadata = pd.DataFrame(metadata_rows)
+    metadata = _add_sample_id(pd.DataFrame(metadata_rows))
 
     # Build latents DataFrame if any latents were found
     # Latents is a dict with keys like 'biological', 'technical', 'perturbation'
@@ -97,7 +112,7 @@ def transform_metadata_model_output(final_json: dict) -> Dict:
     -------
     dict
         Dictionary containing:
-            - metadata: pd.DataFrame of predicted metadata
+            - metadata: pd.DataFrame of predicted metadata, with ``sample_id`` first
             - latents: pd.DataFrame with biological/technical/perturbation columns
             - classifier_probs: pd.DataFrame of per-category probability dicts
             - expression: pd.DataFrame of decoder sample counts (int)
@@ -116,7 +131,7 @@ def transform_metadata_model_output(final_json: dict) -> Dict:
         decoder_sample = output.get("decoder_sample", {})
         expression_rows.append(decoder_sample.get("counts", []))
 
-    metadata = pd.DataFrame(metadata_rows)
+    metadata = _add_sample_id(pd.DataFrame(metadata_rows))
     latents = pd.DataFrame(latents_rows)
     classifier_probs = pd.DataFrame(classifier_probs_rows)
 
@@ -150,7 +165,8 @@ def transform_standard_model_output(final_json: dict) -> Dict:
     Returns
     -------
     dict
-        Dictionary containing metadata, expression, and latents DataFrames
+        Dictionary containing metadata, expression, and latents DataFrames.
+        ``metadata`` has ``sample_id`` as its first column.
     """
     expression, metadata, latents = _transform_result_to_frames(final_json)
 
