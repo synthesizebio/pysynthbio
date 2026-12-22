@@ -2047,9 +2047,14 @@ class Trial:
                 f"Unknown field(s) {sorted(unknown)}; "
                 "see Trial.describe() for editable fields"
             )
+        # Both passes read analyses, so a one-shot iterable (a generator) must
+        # become a list first, or the second pass sees it empty.
+        analyses = changes.get("analyses")
+        if analyses is not None:
+            analyses = list(analyses)
         staged = self.copy()
-        staged._apply(details, population, changes.get("analyses"))
-        self._apply(details, population, changes.get("analyses"))
+        staged._apply(details, population, analyses)
+        self._apply(details, population, analyses)
         return self
 
     def _apply(
@@ -2058,7 +2063,10 @@ class Trial:
         population: dict[str, Any],
         analyses: Iterable[str] | None,
     ) -> None:
-        """Apply already-sorted details, population and analyses changes."""
+        """Apply validated edits. Does not modify ``details`` or ``population``."""
+        # edit() applies the same dicts twice (to a staged copy, then to self),
+        # so pop from a copy, or the second pass loses disease and mondo_id.
+        population = dict(population)
         if details:
             self.details.edit(**details)
         disease = population.pop("disease", None)

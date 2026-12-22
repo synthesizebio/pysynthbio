@@ -123,6 +123,44 @@ def test_variants_are_independent_and_keys_are_valid():
     assert VerdictClient._DESIGN_KEY.match(key)
 
 
+def test_edit_and_variant_change_the_disease():
+    trial = hcc_trial()
+    trial.edit(disease="biliary tract cancer", mondo_id="MONDO:0003060")
+    assert trial.population.disease == "biliary tract cancer"
+    assert trial.population.conditions[0]["mondoId"] == "MONDO:0003060"
+    trial.edit(mondo_id="MONDO:0003061")  # mondo_id alone keeps the name
+    assert trial.population.conditions == [
+        {"name": "biliary tract cancer", "mondoId": "MONDO:0003061"}
+    ]
+
+    twin = trial.variant("Breast", disease="breast cancer", sex="female")
+    assert twin.population.disease == "breast cancer"
+    assert twin.population.sex == "female"
+    assert trial.population.disease == "biliary tract cancer"
+
+    sweep = trial.vary(disease=["lung cancer", "colon cancer"])
+    assert sorted(t.population.disease for _, t in sweep) == [
+        "colon cancer",
+        "lung cancer",
+    ]
+    for label, t in sweep:
+        assert label == f"disease={t.population.disease}"
+
+
+def test_edit_accepts_a_generator_of_analyses():
+    trial = hcc_trial()
+    wanted = list(trial.analyses)
+    trial.edit(analyses=(a for a in wanted))
+    assert trial.analyses == wanted
+
+
+def test_edit_rejects_a_bad_mondo_id_without_changing_the_trial():
+    trial = hcc_trial()
+    with pytest.raises(TrialDesignError, match="MONDO"):
+        trial.edit(disease="lung cancer", mondo_id="not-an-id")
+    assert trial.population.disease == "hepatocellular carcinoma"
+
+
 def test_imports_the_form_draft():
     proposal = json.loads(
         (Path(__file__).parent / "data" / "import_proposal.json").read_text()
