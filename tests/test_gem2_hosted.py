@@ -107,7 +107,8 @@ def test_missing_and_null_rows_preserve_gem2_alignment(operation, mixed):
     before = deepcopy(content)
     result = gem2_output_transformer("gem-2", {"operation": operation})(content)
     assert result["expression"].values.tolist() == [[16777217, 2], [3, 4]]
-    assert result["metadata"].shape == (2, 1 if mixed else 0)
+    assert result["metadata"].shape == (2, 2 if mixed else 1)
+    assert result["metadata"]["sample_id"].tolist() == ["sample_1", "sample_2"]
     assert result["latents"].shape == (2, 1 if mixed else 0)
     if mixed:
         assert result["metadata"]["tissue"].isna().tolist() == [True, False]

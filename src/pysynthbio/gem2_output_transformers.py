@@ -5,7 +5,10 @@ from typing import Callable
 
 import pandas as pd
 
-from pysynthbio.output_transformers import transform_standard_model_output
+from pysynthbio.output_transformers import (
+    _add_sample_id,
+    transform_standard_model_output,
+)
 
 _OPERATIONS = {
     "baseline": "predict-expression",
@@ -35,7 +38,8 @@ def transform_gem2_metadata(content: dict) -> dict:
     dict
         ``metadata``, ``latents`` and ``classifier_probs`` DataFrames (one row
         per sample), and an empty ``expression`` DataFrame with the same rows,
-        since metadata prediction makes no counts.
+        since metadata prediction makes no counts. ``metadata`` has
+        ``sample_id`` as its first column.
 
     Raises
     ------
@@ -45,7 +49,9 @@ def transform_gem2_metadata(content: dict) -> dict:
     """
     outputs = content["outputs"]
     return {
-        "metadata": pd.DataFrame([row["predicted_metadata"] for row in outputs]),
+        "metadata": _add_sample_id(
+            pd.DataFrame([row["predicted_metadata"] for row in outputs])
+        ),
         "latents": pd.DataFrame([row["latents"] for row in outputs]),
         "classifier_probs": pd.DataFrame(
             [row["classifier_probabilities"] for row in outputs]

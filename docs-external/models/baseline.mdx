@@ -45,7 +45,7 @@ query = pysynthbio.get_example_query(model_id="gem-1-bulk")["example_query"]
 result = pysynthbio.predict_query(query, model_id="gem-1-bulk")
 ```
 
-The result is a dictionary containing two DataFrames: `metadata` and `expression`.
+The result is a dictionary containing two DataFrames: `metadata` and `expression`. The first column of `metadata` is `sample_id` (`sample_1`, `sample_2`, ... unless the API sends its own IDs), and its rows are in the same order as `expression`.
 
 ### Single-cell example
 
